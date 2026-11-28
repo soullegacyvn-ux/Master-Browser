@@ -1,0 +1,98 @@
+# Master Browser
+
+Master Collection by Vincent
+
+A Chromium browser for Linux and Steam Gaming Mode. English is the default. Use the language selector to switch to Vietnamese. The browser saves your choice.
+
+## Launch
+
+Install Node.js 22.12 or newer and run from this directory.
+
+```sh
+cd browser
+npm ci
+npm start
+```
+
+Linux controller auto-detection uses Python 3 and the SDL2 runtime (`libSDL2-2.0.so.0`). The browser can also use the Chromium Gamepad API. Electron downloads its runtime on first launch if needed.
+
+## Shields and restoring tabs
+
+Ad, tracker and pop-up blocking is always enabled. Master Browser uses the bundled EasyList and EasyPrivacy snapshots for network requests and page-specific hiding rules. **Settings → Privacy** shows the protection status and blocked pop-up count.
+
+Open regular tabs and the selected regular tab are saved locally and restored at startup. Chromium keeps persistent cookies and site storage in the local profile. Use **Settings → Privacy → Clear website data** to clear the current website's storage and cookies. Cookies can share a registrable domain, so the confirmation explains the potential sign-out scope.
+
+Open a **New private tab** from Privacy or with `Ctrl+Shift+N`. Private tabs use an isolated in-memory browsing profile and are omitted from session restore. Their downloads list is temporary. Files you download remain in the selected folder.
+
+## Toolbar placement
+
+The toolbar and tabs start at the top. Set **Settings → Appearance → Toolbar position** to move them to the bottom. In that position the toolbar moves above the Steam keyboard when it opens.
+
+Choose **Dark** or **Light** under **Settings → Appearance → Theme**. Websites that respond to the browser's preferred color scheme can adapt to this choice.
+
+## Touch
+
+On a touchscreen, drag a finger to scroll and tap links, browser controls, or text fields directly. In Gamescope, Master Browser requests native touch input while its window has focus.
+
+## Tabs, bookmarks, and search
+
+Tabs stay visible above the address bar. Select a tab to switch to it or select its **×** to close it. Select **+** beside the tabs, or click the right stick (**R3**), to open a blank tab. The keyboard opens when you choose to search. Open **All tabs** or press **View / Back** to see a grid of tab previews. Use the D-pad and **A** to select a tab, or use **LB / RB** to switch directly. Open saved pages directly from the bookmarks bar below the address bar. Select **Bookmarks** on that row or press **Y** to save the current page or remove a bookmark. In **Settings**, choose Google, DuckDuckGo, Bing, or Cốc Cốc. Google is selected by default. Bookmarks and your search engine choice are saved locally.
+
+## Downloads
+
+Open **Downloads** on the toolbar or press `Ctrl+J`. Normal website downloads appear here automatically, including downloads started by the website’s Download button after any sign-in or confirmation. Selecting a direct archive or installer link also starts a download. To download a file from an HTTP(S) link, paste it into the download link field and select **Download**. The manager shows progress and provides pause, resume, cancel, retry, and **Show in folder** where applicable. **Remove** clears a finished entry from the list and keeps the downloaded file.
+
+Select **Download video** in the lower-right corner of the player. You can hide this button in **Settings → Video** or use **Downloads → Download video on this page**. The playing direct video or the only matching file downloads immediately. If several files are found and there is no clear match, choose one from the list. Regular MP4 and WebM videos can also be detected when the page adds a player after loading.
+
+For a supported YouTube video page, **Download video** starts an ordinary single-video yt-dlp download and shows it in Downloads. Use it for videos you have permission to save. The integration needs yt-dlp on PATH or in `DECK_BROWSER_YTDLP`, a supported Node.js runtime for YouTube extraction (set `DECK_BROWSER_NODE` if it is outside PATH), and FFmpeg for merging separate audio and video tracks. Browser cookies are not passed to the download helper. DRM, ongoing live video, and videos requiring verification or sign-in can be unavailable.
+
+Master Browser also clicks the YouTube player’s existing **Skip** button when it is visible and enabled.
+
+Select **Choose folder** to set the destination. In Gaming Mode, use the location field, folder list or shortcuts, then select **Use this folder**. **System picker** opens the platform folder dialog, which is also the default in Desktop Mode. The destination and recent download history are saved on the device. For eligible HTTP(S) files of at least 2 MiB, Master Browser checks byte-range support and downloads up to four segments at once. Verified segments in regular tabs are checkpointed, and **Resume** continues them after reopening the browser if the file is still the same on the server. Other transfers use Chromium and may require a retry.
+
+## Steam and Decky
+
+1. Install Master Browser from Decky's store when available, or install the project ZIP using **Decky → Settings → Developer → Install Plugin from ZIP File**.
+2. Open from **Steam → Master Browser** on the left, or **Quick Access → Decky → Master Browser → Open browser**.
+
+Decky installs the browser bundled with the plugin, creates its Steam shortcut, and applies its library artwork. The initial setup downloads the pinned Electron runtime and verifies its checksum. Steam handles switching among the browser and running games.
+
+The Decky panel offers settings for the theme, toolbar position, default search engine, and video download button. Changes also apply to the open browser. On a webpage, press **B** then **A** to open the Steam menu with the controller.
+
+Select **Steam menu** on the browser toolbar to choose a running game while the browser stays open. Select **Master Browser** in the left menu to return to your tabs.
+
+In Gaming Mode, selecting a text field opens the Steam keyboard through the Decky plugin. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
+
+Choose **Download Master Keyboard** on the new tab page. Master Browser checks the project's latest stable GitHub release and saves its ZIP through Downloads. The button is hidden once the ZIP is saved or Master Keyboard is installed in Decky.
+
+The Linux x86-64 installer archive also includes a standalone browser installer. See `INSTALL.txt` in the archive. Update the Decky plugin through the same channel you used to install it. Quit and reopen the browser to use the installed version.
+
+| Controller | Action |
+| --- | --- |
+| Left stick or D-pad on a webpage | Move the pointer |
+| Right stick | Scroll vertically |
+| A | Click or select |
+| D-pad in browser controls | Move focus |
+| Menu / Start or X | Focus the address bar and open the keyboard in Gaming Mode |
+| View / Back | Open the tab list |
+| LB / RB | Previous / next tab |
+| R3 (right-stick click) | Open a new tab |
+| Y | Open bookmarks |
+| B | Close a browser panel, or leave page fullscreen and focus the toolbar |
+
+Use Steam Input's Gamepad layout when playing through Steam. To move the cursor with a trackpad, bind that trackpad to **As Mouse** in the same layout. `Ctrl+L` or `F6` focuses the address bar, `Enter` submits the address, `Esc` returns focus to the webpage, and `F11` toggles fullscreen. `Ctrl+T` opens a tab, `Ctrl+W` closes it, `Ctrl+Tab` switches tabs, and `Ctrl+D` saves or removes the current bookmark.
+
+## Build the Decky plugin
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build
+```
+
+The installable ZIP must contain a top-level `Master Browser/` directory with `plugin.json`, `package.json`, `main.py`, `dist/index.js`, and the generated `assets/browser-kit` directory.
+
+## Third-party blocking components
+
+Master Browser uses the MPL-2.0 [Ghostery adblocker library](https://github.com/ghostery/adblocker). The EasyList and EasyPrivacy snapshots retain their own license and attribution in [filter-lists/NOTICE.md](browser/filter-lists/NOTICE.md).
+
+The optional YouTube helper is [yt-dlp](https://github.com/yt-dlp/yt-dlp), installed separately from the source archive.

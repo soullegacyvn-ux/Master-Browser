@@ -1,0 +1,1062 @@
+const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, dialog, clipboard, powerMonitor, nativeTheme } = require('electron');
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+const fs = require('node:fs');
+const { createDownloads } = require('./downloads.cjs');
+const { findVideoSources } = require('./video-sources.cjs');
+const { youtubeVideoURL, createYouTubeDownloader } = require('./youtube-video.cjs');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { createSteamKeyboard } = require('./steam-keyboard.cjs');
+const { webURL, resolveAddress, searchEngines } = require('./address.cjs');
+const { loadPreferences } = require('./preferences.cjs');
+const { createAdblock, hostname } = require('./adblock.cjs');
+const { createTabSession } = require('./tab-session.cjs');
+const { enableGamescopeTouch, gamescopeRoot } = require('./gamescope-touch.cjs');
+const { createGamescopeLaunch } = require('./gamescope-launch.cjs');
+
+const gaming = process.argv.includes('--gaming');
+const steamShortcut = gaming && process.argv.includes('--steam-shortcut');
+const chromeHeight = 172;
+const keyboardHeight = 288;
+const keyboardReleaseAPI = 'https://api.github.com/repos/soullegacyvn-ux/Master-Keyboard/releases/latest';
+const keyboardReleaseRoot = 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/';
+const keyboardAssetRoot = 'https://release-assets.githubusercontent.com/github-production-release-asset/1467139518/';
+const controllerShortcuts = [[2, 'address'], [3, 'bookmarks'], [4, 'previous-tab'],
+  [5, 'next-tab'], [8, 'tabs'], [9, 'address'], [11, 'new-tab']];
+let window;
+let deckyLaunch;
+let pendingDeckyLaunch = process.argv.includes('--decky-launch');
+
+function isKeyboardTransfer(entry) {
+  return entry.companion === 'master-keyboard' ||
+    (/^Master-Keyboard-\d+\.\d+\.\d+(?: \(\d+\))?\.zip$/.test(entry.name) &&
+      (entry.url?.startsWith(keyboardReleaseRoot) || entry.url?.startsWith(keyboardAssetRoot)));
+}
+
+function isDriveDownload(opener, target) {
+  const site = hostname(opener);
+  if (site !== 'drive.google.com' && site !== 'docs.google.com') return false;
+  const url = new URL(target);
+  if (url.protocol !== 'https:') return false;
+  return (url.hostname === 'drive.usercontent.google.com' && url.pathname === '/download') ||
+    (url.hostname === 'drive.google.com' && url.pathname === '/uc' && url.searchParams.get('export') === 'download');
+}
+
+function createWindow() {
+  const browsing = session.fromPartition('persist:deck-browser-web');
+  configurePagePermissions(browsing);
+
+  function configurePagePermissions(session) {
+    const allow = (contents, permission) => permission === 'fullscreen' && !!active &&
+      contents === active?.view.webContents && active.view.getVisible() && window.isVisible();
+    session.setPermissionCheckHandler(allow);
+    session.setPermissionRequestHandler((contents, permission, reply) => reply(allow(contents, permission)));
+  }
+
+  const webPreferences = {
+    preload: path.join(__dirname, 'preload.cjs'),
+    contextIsolation: true,
+    sandbox: true,
+    nodeIntegration: false,
+  };
+  const preferences = loadPreferences(app.getPath('userData'));
+  nativeTheme.themeSource = preferences.read().theme;
+  window = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 720,
+    minHeight: 440,
+    fullscreen: gaming,
+    autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#fafafa',
+    icon: path.join(__dirname, 'assets', 'master-browser.png'),
+    webPreferences: { ...webPreferences, additionalArguments: ['--deck-chrome'] },
+  });
+  const chrome = window.webContents;
+  const keyboardPlugin = path.join(app.getPath('home'), 'homebrew', 'plugins', 'Master Keyboard', 'plugin.json');
+  const tabSession = createTabSession(app.getPath('userData'));
+  const tabs = [];
+  let active;
+  let fullscreenTab;
+  let lastNormalTab;
+  let saveTabsTimer;
+  const adblock = createAdblock(browsing, {
+    sourceURL(id) {
+      const tab = tabs.find((entry) => entry.view.webContents.id === id);
+      return tab?.view.webContents.getURL() || tab?.rememberedURL;
+    },
+  });
+  let panel = null;
+  let folderView;
+  let videoSearch;
+  let uiLanguage = 'en';
+  let nextId = 0;
+  let closing = false;
+  let clearingSite = false;
+  let keyboardDownloadPending = false;
+  const downloadFolder = app.getPath('downloads');
+  const youtube = createYouTubeDownloader();
+  const downloads = createDownloads(browsing, {
+    directory: app.getPath('userData'), defaultFolder: downloadFolder, update, youtube,
+    onStart(contents, explicit) {
+      if (!explicit && contents && contents === active?.view.webContents && !panel) openDownloads();
+    },
+  });
+  const downloadsFor = (tab = active) => tab?.privacy?.downloads || downloads;
+  function createPrivateSession() {
+    const browser = session.fromPartition('deck-browser-private-' + randomUUID(), { cache: false });
+    configurePagePermissions(browser);
+    return {
+      browser,
+      adblock: createAdblock(browser, {
+        sourceURL(id) {
+          const tab = tabs.find((entry) => entry.view.webContents.id === id);
+          return tab?.view.webContents.getURL() || tab?.rememberedURL;
+        },
+      }),
+      downloads: createDownloads(browser, {
+        defaultFolder: downloads.folder(), update, youtube,
+        onStart(contents, explicit) {
+          if (!explicit && contents === active?.view.webContents && !panel) openDownloads();
+        },
+      }),
+    };
+  }
+  const steamKeyboard = gaming ? createSteamKeyboard(window.getNativeWindowHandle().readUInt32LE()) : null;
+  let controllerState = null;
+  let keyboardVisible = false;
+  let steamKeyboardOpen = false;
+  let textTarget;
+
+  function broadcastInput(contents) {
+    if (!contents.isDestroyed()) contents.send('deck-input', controllerState, keyboardVisible);
+  }
+
+  function broadcast() {
+    broadcastInput(chrome);
+    if (active) broadcastInput(active.view.webContents);
+  }
+
+  function refreshKeyboard() {
+    const state = steamKeyboard?.state();
+    const open = state === 'open';
+    if (steamKeyboardOpen !== open) {
+      steamKeyboardOpen = open;
+      deckyLaunch?.restoreAfterKeyboardChange();
+      resize();
+      if (open && textTarget && textTarget !== chrome && !textTarget.isDestroyed()) {
+        textTarget.send('scroll-text-into-view');
+      }
+      update();
+    }
+    const visible = !!state;
+    if (visible !== keyboardVisible) {
+      keyboardVisible = visible;
+      broadcast();
+    }
+  }
+
+  const keyboardTimer = steamKeyboard && setInterval(refreshKeyboard, 100);
+  const preferencesTimer = setInterval(() => {
+    if (preferences.refreshSettings()) applyPreferences();
+  }, 500);
+  let controller;
+  if (process.platform === 'linux') {
+    controller = spawn('/usr/bin/python3', [path.join(__dirname, 'controller.py')], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    controller.on('error', () => {});
+    controller.on('exit', () => {
+      controllerState = null;
+      broadcast();
+    });
+    createInterface({ input: controller.stdout }).on('line', (line) => {
+      const previous = controllerState?.[0];
+      try { controllerState = JSON.parse(line); } catch { return; }
+      broadcast();
+      if (!previous || !controllerState || !window?.isFocused() || keyboardVisible) return;
+      const buttons = controllerState[0];
+      const shortcut = controllerShortcuts.find(([button]) => buttons[button] && !previous[button]);
+      if (shortcut) action(shortcut[1], true);
+    });
+  }
+  function resize() {
+    const { width, height } = window.getContentBounds();
+    if (active && active === fullscreenTab) {
+      active.view.setBounds({ x: 0, y: 0, width, height });
+      return;
+    }
+    const available = Math.max(0, height - chromeHeight);
+    const reserved = steamKeyboardOpen ? Math.min(keyboardHeight, Math.max(0, available - 40)) : 0;
+    const y = preferences.read().toolbarPosition === 'top' ? chromeHeight : 0;
+    active?.view.setBounds({ x: 0, y, width, height: available - reserved });
+  }
+
+  function saveTabs() {
+    clearTimeout(saveTabsTimer);
+    saveTabsTimer = undefined;
+    const normalTabs = tabs.filter((tab) => !tab.privacy);
+    tabSession.save({
+      index: Math.max(0, normalTabs.indexOf(active?.privacy ? lastNormalTab : active)),
+      tabs: normalTabs.map((tab) => ({
+        url: tab.rememberedURL || null, title: tab.rememberedTitle || '', showPage: tab.showPage,
+      })),
+    });
+  }
+
+  function saveTabsSoon() {
+    if (closing) return;
+    clearTimeout(saveTabsTimer);
+    saveTabsTimer = setTimeout(saveTabs, 220);
+  }
+
+  function update() {
+    if (closing || !active || chrome.isDestroyed()) return;
+    const page = active.view.webContents;
+    const url = webURL(page.getURL()) || active.pendingURL || '';
+    const { engine, bookmarks } = preferences.read();
+    const manager = downloadsFor();
+    const transfers = manager.list();
+    const keyboardTransfers = active.privacy ? [] : transfers.filter(isKeyboardTransfer);
+    const savedKeyboard = keyboardTransfers.find((entry) => entry.state === 'completed' && fs.existsSync(entry.file));
+    if (savedKeyboard && preferences.read().keyboardArchive !== savedKeyboard.file) {
+      preferences.save({ ...preferences.read(), keyboardArchive: savedKeyboard.file });
+    }
+    chrome.send('browser-state', {
+      url,
+      title: page.getTitle() || active.rememberedTitle || '',
+      back: page.navigationHistory.canGoBack(),
+      forward: page.navigationHistory.canGoForward(),
+      loading: page.isLoading(),
+      failure: active.failure,
+      visible: active.view.getVisible(),
+      panel,
+      engine,
+      bookmarks,
+      activeId: active.id,
+      tabs: tabs.map(({ id, view, preview, pendingURL, rememberedTitle, privacy }) => ({
+        id, title: view.webContents.getTitle() || rememberedTitle, url: webURL(view.webContents.getURL()) || pendingURL || '',
+        preview: panel === 'tabs' ? preview : undefined, private: !!privacy,
+      })),
+      private: !!active.privacy,
+      canClearSite: !!webURL(page.getURL()),
+      clearingSite,
+      keyboardDownloadPending: keyboardDownloadPending || keyboardTransfers.some((entry) => !entry.terminal),
+      showKeyboardDownload: !active.privacy && !savedKeyboard && canOfferKeyboard(),
+      adblockAvailable: (active.privacy?.adblock || adblock).available,
+      blockedPopups: active.blockedPopups,
+      videoButton: preferences.read().videoButton,
+      toolbarPosition: preferences.read().toolbarPosition,
+      theme: preferences.read().theme,
+      steamKeyboardOpen,
+      deckyLaunch: deckyLaunch?.wasOpened() === true,
+      steamMenu: steamShortcut || deckyLaunch?.wasOpened() === true,
+      fullscreen: window.isFullScreen(),
+      downloadCount: transfers.filter((entry) => !entry.terminal).length,
+      downloads: panel === 'downloads' ? transfers : [],
+      videoSearch: panel === 'videos' ? videoSearch : undefined,
+      downloadFolder: manager.folder(),
+      folderView: panel === 'download-folder'
+        ? { ...folderView, shortcuts: [
+          { key: 'defaultFolder', path: downloadFolder },
+          { key: 'homeFolder', path: app.getPath('home') },
+          { key: 'documentsFolder', path: app.getPath('documents') },
+          { key: 'desktopFolder', path: app.getPath('desktop') },
+        ] } : undefined,
+    });
+  }
+
+  function resetText() {
+    textTarget = undefined;
+  }
+
+  function leavePageFullscreen() {
+    if (!fullscreenTab) return;
+    const page = fullscreenTab.view.webContents;
+    fullscreenTab = undefined;
+    if (!page.isDestroyed()) page.send('exit-page-fullscreen');
+    resize();
+  }
+
+  function showActive(focus = true) {
+    const visible = active.showPage && !panel;
+    if (!visible || fullscreenTab !== active) leavePageFullscreen();
+    active.view.setVisible(visible);
+    syncPageControls(active);
+    resize();
+    if (visible && active.pendingURL) {
+      const url = active.pendingURL;
+      active.pendingURL = undefined;
+      active.view.webContents.loadURL(url).catch(() => {});
+    }
+    saveTabsSoon();
+    if (focus) {
+      if (visible) active.view.webContents.focus();
+      else chrome.focus();
+    }
+    update();
+  }
+
+  async function capturePreview(tab) {
+    const page = tab.view.webContents;
+    const url = page.getURL();
+    if (tab.capturing || !webURL(url) || !tab.view.getBounds().height) return;
+    tab.capturing = true;
+    try {
+      const image = await page.capturePage(undefined, { stayHidden: true });
+      if (!tabs.includes(tab) || image.isEmpty() || page.getURL() !== url) return;
+      const thumbnail = image.resize({ width: 360, quality: 'good' });
+      tab.preview = 'data:image/jpeg;base64,' + thumbnail.toJPEG(65).toString('base64');
+      if (panel === 'tabs') update();
+    } catch {} finally {
+      tab.capturing = false;
+    }
+  }
+
+  function activate(tab, { keepPanel = false } = {}) {
+    if (!tab) return;
+    if (active && active !== tab) {
+      if (active.view.getVisible()) void capturePreview(active);
+      resetText();
+      active.view.setVisible(false);
+      syncPageControls(active);
+    }
+    active = tab;
+    if (!tab.privacy) lastNormalTab = tab;
+    if (!keepPanel) panel = null;
+    broadcastInput(tab.view.webContents);
+    showActive();
+  }
+
+  function navigate(tab, url) {
+    if (!url || closing || !tabs.includes(tab)) return;
+    if (tab === active) resetText();
+    tab.failure = '';
+    tab.preview = undefined;
+    tab.pendingURL = undefined;
+    tab.rememberedTitle = '';
+    tab.rememberedURL = url;
+    tab.showPage = true;
+    tab.view.webContents.loadURL(url).catch(() => {});
+    if (tab === active) showActive();
+    else update();
+  }
+
+  function closeTab(tab) {
+    const index = tabs.indexOf(tab);
+    if (index < 0) return;
+    const wasActive = tab === active;
+    if (wasActive) resetText();
+    tabs.splice(index, 1);
+    window.contentView.removeChildView(tab.view);
+    if (wasActive) {
+      active = undefined;
+      if (tabs.length) activate(tabs[Math.min(index, tabs.length - 1)], { keepPanel: true });
+      else createTab(null, true, true);
+    }
+    tab.view.webContents.close();
+    if (tab.privacy && !tabs.some((entry) => entry.privacy === tab.privacy)) {
+      tab.privacy.adblock.close();
+      tab.privacy.downloads.close();
+      void tab.privacy.browser.clearData().catch(() => {});
+    }
+    saveTabsSoon();
+    update();
+  }
+
+  function savePreferences(next) {
+    if (!preferences.save(next)) chrome.send('preferences-error');
+    else applyPreferences();
+  }
+
+  function applyPreferences() {
+    const { theme } = preferences.read();
+    if (nativeTheme.themeSource !== theme) {
+      nativeTheme.themeSource = theme;
+      window.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#fafafa');
+    }
+    if (active) syncPageControls(active);
+    resize();
+    update();
+  }
+
+  function setQuickSetting(key, value) {
+    if (preferences.setSetting(key, value)) applyPreferences();
+    else chrome.send('preferences-error');
+  }
+
+  function toggleBookmark() {
+    if (active.privacy) return;
+    const page = active.view.webContents;
+    const url = webURL(page.getURL());
+    if (!url) return;
+    const state = preferences.read();
+    const bookmarks = state.bookmarks.some((item) => item.url === url)
+      ? state.bookmarks.filter((item) => item.url !== url)
+      : [...state.bookmarks, { url, title: page.getTitle() || url }];
+    savePreferences({ ...state, bookmarks });
+  }
+
+  function openDownloads() {
+    resetText();
+    panel = 'downloads';
+    showActive();
+    chrome.send('focus-panel');
+  }
+
+  function syncPageControls(tab) {
+    const page = tab.view.webContents;
+    if (page.isDestroyed()) return;
+    const url = page.getURL();
+    const visible = tab === active && tab.view.getVisible();
+    const settings = preferences.read();
+    page.send('youtube-ad-skip', visible);
+    page.send('video-button-settings', {
+      enabled: visible && settings.videoButton,
+      youtube: youtubeVideoURL(url),
+      language: uiLanguage,
+    });
+  }
+
+  async function downloadVideo(page) {
+    const tab = active;
+    const url = page.getURL();
+    if (!webURL(url)) return;
+    const youtubeURL = youtubeVideoURL(url);
+    if (youtubeURL) {
+      openDownloads();
+      downloadsFor(tab).startVideo(youtubeURL, page.getTitle());
+      return;
+    }
+    resetText();
+    panel = 'videos';
+    const search = { tab: tab.id, url, pending: true, sources: [] };
+    videoSearch = search;
+    showActive();
+    const sources = await findVideoSources(page).catch(() => []);
+    if (closing || panel !== 'videos' || videoSearch !== search || active !== tab || page.getURL() !== url) return;
+    search.sources = sources;
+    search.pending = false;
+    const playing = sources.filter((source) => source.playing);
+    const preferred = sources.filter((source) => source.preferred);
+    const direct = playing.length === 1 ? playing[0] : sources.length === 1 ? sources[0]
+      : playing.length === 0 && preferred.length === 1 ? preferred[0] : null;
+    if (direct) {
+      openDownloads();
+      if (direct.kind === 'youtube') downloadsFor(tab).startVideo(direct.url, direct.name);
+      else startDownload(page, direct.url);
+    } else {
+      update();
+      chrome.send('focus-panel');
+    }
+  }
+
+  function useDownloadFolder(directory) {
+    try {
+      if (!fs.statSync(directory).isDirectory()) return false;
+      fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
+      if (!downloadsFor().setFolder(directory)) return false;
+      openDownloads();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function systemFolder() {
+    try {
+      const selected = await dialog.showOpenDialog(window, {
+        defaultPath: folderView?.path || downloadsFor().folder(),
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (closing || selected.canceled) return;
+      if (!useDownloadFolder(selected.filePaths[0])) chrome.send('preferences-error');
+    } catch {
+      if (!closing) browseFolder(downloadsFor().folder());
+    }
+  }
+
+  function browseFolder(directory) {
+    try {
+      const entries = fs.readdirSync(directory, { withFileTypes: true }).filter((entry) => {
+        if (entry.name.startsWith('.')) return false;
+        if (entry.isDirectory()) return true;
+        if (!entry.isSymbolicLink()) return false;
+        try { return fs.statSync(path.join(directory, entry.name)).isDirectory(); } catch { return false; }
+      })
+        .map((entry) => ({ name: entry.name, path: path.join(directory, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+      folderView = { path: directory, parent: path.dirname(directory), entries };
+    } catch {
+      folderView = { path: directory, parent: path.dirname(directory), entries: [], inaccessible: true };
+    }
+    panel = 'download-folder';
+    showActive();
+    chrome.send('focus-panel');
+  }
+
+  function startDownload(page, value) {
+    const url = typeof value === 'string' ? webURL(value.trim()) : null;
+    if (!url) {
+      chrome.send('address-error');
+      return;
+    }
+    downloadsFor().start(page, url);
+  }
+
+  function canOfferKeyboard() {
+    return !fs.existsSync(keyboardPlugin) && !fs.existsSync(preferences.read().keyboardArchive);
+  }
+
+  async function downloadMasterKeyboard() {
+    if (keyboardDownloadPending || active.privacy || !canOfferKeyboard() ||
+        downloads.list().some((entry) => isKeyboardTransfer(entry) && !entry.terminal)) return;
+    keyboardDownloadPending = true;
+    update();
+    let failed = false;
+    try {
+      const response = await fetch(keyboardReleaseAPI, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Master Browser' },
+      });
+      if (!response.ok) throw new Error('Release unavailable');
+      const release = await response.json();
+      const version = /^v(\d+\.\d+\.\d+)$/.exec(release.tag_name)?.[1];
+      if (!version || release.draft || release.prerelease) throw new Error('Invalid release');
+      const filename = 'Master-Keyboard-' + version + '.zip';
+      const url = keyboardReleaseRoot + release.tag_name + '/' + filename;
+      if (!release.assets?.some((asset) => asset.name === filename && asset.browser_download_url === url)) {
+        throw new Error('Release has no stable ZIP');
+      }
+      if (!closing && !active.privacy && canOfferKeyboard()) {
+        downloads.start(active.view.webContents, url, { companion: 'master-keyboard' });
+        openDownloads();
+      }
+    } catch {
+      failed = true;
+    } finally {
+      keyboardDownloadPending = false;
+      update();
+      if (failed && !closing) chrome.send('browser-notice', 'keyboard-download-error');
+    }
+  }
+
+  async function clearSite(tab, expectedOrigin) {
+    const page = tab.view.webContents;
+    const url = webURL(page.getURL());
+    if (clearingSite || !url || new URL(url).origin !== expectedOrigin) return;
+    clearingSite = true;
+    update();
+    let result = 'site-data-cleared';
+    try {
+      await page.session.clearData({
+        origins: [expectedOrigin],
+        dataTypes: ['cookies', 'cache', 'fileSystems', 'indexedDB', 'localStorage', 'serviceWorkers', 'webSQL'],
+        originMatchingMode: 'origin-in-all-contexts',
+      });
+      if (!page.isDestroyed() && webURL(page.getURL()) && new URL(page.getURL()).origin === expectedOrigin) {
+        page.reload();
+      }
+    } catch {
+      result = 'site-data-error';
+    } finally {
+      clearingSite = false;
+      update();
+      if (!closing) chrome.send('browser-notice', result);
+    }
+  }
+
+  function action(name, value) {
+    const page = active.view.webContents;
+    const history = page.navigationHistory;
+    switch (name) {
+      case 'open': {
+        const url = typeof value === 'string' ? resolveAddress(value, preferences.read().engine) : null;
+        if (url) {
+          panel = null;
+          navigate(active, url);
+        } else if (typeof value === 'string' && value.trim()) chrome.send('address-error');
+        break;
+      }
+      case 'address':
+        leavePageFullscreen();
+        if (panel) {
+          panel = null;
+          showActive(false);
+        }
+        chrome.focus();
+        chrome.send('focus-address', value === true);
+        break;
+      case 'page':
+        if (panel === 'download-folder' || panel === 'videos') {
+          action('download-back');
+          break;
+        }
+        if (!panel && (webURL(page.getURL()) || active.pendingURL || page.isLoading())) active.showPage = true;
+        panel = null;
+        showActive();
+        break;
+      case 'panel':
+        if (['tabs', 'bookmarks', 'settings', 'downloads'].includes(value)) {
+          if (value === 'tabs' && panel !== 'tabs') {
+            void capturePreview(active);
+            for (const tab of tabs) if (tab !== active && !tab.preview) void capturePreview(tab);
+          }
+          resetText();
+          panel = panel === value ? null : value;
+          showActive();
+          if (panel) chrome.send('focus-panel');
+        }
+        break;
+      case 'tabs': action('panel', 'tabs'); break;
+      case 'download-url': startDownload(page, value); break;
+      case 'download-master-keyboard': void downloadMasterKeyboard(); break;
+      case 'clear-site': void clearSite(active, value); break;
+      case 'new-private-tab':
+        createTab(null, true, false, null, active.privacy || createPrivateSession());
+        chrome.send('focus-chrome-control', 'new-tab');
+        break;
+      case 'new-regular-tab':
+        createTab(null, true, false, null, null);
+        chrome.send('focus-chrome-control', 'new-tab');
+        break;
+      case 'download-paste': {
+        const url = webURL(clipboard.readText().trim());
+        if (url) startDownload(page, url);
+        else chrome.send('address-error');
+        break;
+      }
+      case 'find-videos': void downloadVideo(page); break;
+      case 'download-video':
+        if (panel === 'videos' && videoSearch?.tab === active.id && videoSearch.url === page.getURL() &&
+            videoSearch.sources.some(({ url }) => url === value)) {
+          const source = videoSearch.sources.find(({ url }) => url === value);
+          openDownloads();
+          if (source.kind === 'youtube') downloadsFor().startVideo(source.url, source.name);
+          else startDownload(page, source.url);
+        }
+        break;
+      case 'download-retry': {
+        const entry = downloadsFor().entry(value);
+        if (entry?.terminal && entry.state !== 'completed' && entry.url) {
+          if (entry.kind === 'youtube') downloadsFor().startVideo(entry.url, entry.name);
+          else if (isKeyboardTransfer(entry)) void downloadMasterKeyboard();
+          else startDownload(page, entry.url);
+        }
+        break;
+      }
+      case 'download-reveal': {
+        const entry = downloadsFor().entry(value);
+        if (entry?.state === 'completed' && fs.existsSync(entry.file)) shell.showItemInFolder(entry.file);
+        break;
+      }
+      case 'download-remove':
+        if (downloadsFor().remove(value) === false) chrome.send('preferences-error');
+        break;
+      case 'download-pause': case 'download-resume': case 'download-cancel':
+        downloadsFor().command(name.slice('download-'.length), value);
+        break;
+      case 'download-folder':
+        resetText();
+        if (gaming) browseFolder(downloadsFor().folder());
+        else void systemFolder();
+        break;
+      case 'system-folder': void systemFolder(); break;
+      case 'folder-browse':
+        if (panel === 'download-folder' && typeof value === 'string') {
+          const input = value.trim();
+          const home = app.getPath('home');
+          const directory = input === '~' ? home
+            : input.startsWith('~/') ? path.resolve(home, input.slice(2))
+            : path.resolve(folderView.path, input || '.');
+          browseFolder(directory);
+        }
+        break;
+      case 'folder-select':
+        if (panel === 'download-folder' && !folderView.inaccessible && !useDownloadFolder(folderView.path)) {
+          chrome.send('preferences-error');
+        }
+        break;
+      case 'ui-language':
+        uiLanguage = value === 'vi' ? 'vi' : 'en';
+        syncPageControls(active);
+        break;
+      case 'toolbar-position':
+        if (value === 'top' || value === 'bottom') setQuickSetting('toolbarPosition', value);
+        break;
+      case 'theme':
+        if (value === 'light' || value === 'dark') setQuickSetting('theme', value);
+        break;
+      case 'video-button':
+        if (preferences.refreshSettings()) applyPreferences();
+        setQuickSetting('videoButton', !preferences.read().videoButton);
+        break;
+      case 'return-to-steam':
+        leavePageFullscreen();
+        deckyLaunch?.returnToSteam();
+        break;
+      case 'steam-menu':
+        if ((steamShortcut || deckyLaunch?.wasOpened()) && steamKeyboard?.requestSteamMenu()) deckyLaunch?.yieldToSteam();
+        break;
+      case 'quit-browser':
+        window.close();
+        break;
+      case 'download-back':
+        if (panel === 'download-folder' || panel === 'videos') {
+          panel = 'downloads';
+          showActive();
+          chrome.send('focus-panel');
+        }
+        break;
+      case 'bookmarks': action('panel', 'bookmarks'); break;
+      case 'previous-tab':
+      case 'next-tab': {
+        const i = tabs.indexOf(active);
+        const direction = name === 'previous-tab' ? -1 : 1;
+        if (tabs.length > 1) activate(tabs[(i + direction + tabs.length) % tabs.length]);
+        break;
+      }
+      case 'new-tab':
+        createTab();
+        chrome.send('focus-chrome-control', 'new-tab');
+        break;
+      case 'toolbar':
+        leavePageFullscreen();
+        chrome.focus();
+        chrome.send('focus-chrome-control', steamShortcut ? 'steam-menu' : deckyLaunch?.wasOpened() ? 'return-to-steam' : 'new-tab');
+        break;
+      case 'switch-tab': activate(tabs.find((tab) => tab.id === value)); break;
+      case 'close-tab': closeTab(value === undefined ? active : tabs.find((tab) => tab.id === value)); break;
+      case 'bookmark': toggleBookmark(); break;
+      case 'remove-bookmark': {
+        const state = preferences.read();
+        savePreferences({ ...state, bookmarks: state.bookmarks.filter((item) => item.url !== value) });
+        break;
+      }
+      case 'engine':
+        if (typeof value === 'string' && Object.hasOwn(searchEngines, value)) {
+          setQuickSetting('engine', value);
+        }
+        break;
+      case 'back':
+      case 'forward':
+        if (name === 'back' ? history.canGoBack() : history.canGoForward()) {
+          panel = null;
+          active.showPage = true;
+          showActive();
+          if (name === 'back') history.goBack();
+          else history.goForward();
+        }
+        break;
+      case 'reload':
+        if (page.isLoading()) page.stop();
+        else if (webURL(page.getURL()) || active.failure) page.reload();
+        break;
+      case 'home':
+        resetText();
+        panel = null;
+        active.showPage = false;
+        showActive();
+        break;
+      case 'fullscreen':
+        if (fullscreenTab) leavePageFullscreen();
+        else window.setFullScreen(!window.isFullScreen());
+        break;
+    }
+  }
+
+  function onShortcut(event, input) {
+    if (input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing) return;
+    const key = input.key.toLowerCase();
+    let command;
+    if (key === 'f6' || (input.control && key === 'l')) command = 'address';
+    if (key === 'escape' && panel) command = 'page';
+    if (key === 'escape' && fullscreenTab) command = 'fullscreen';
+    if (input.control && key === 'tab') command = input.shift ? 'previous-tab' : 'next-tab';
+    if (input.control && key === 't') command = 'new-tab';
+    if (input.control && key === 'w') command = 'close-tab';
+    if (input.control && key === 'j') {
+      event.preventDefault();
+      action('panel', 'downloads');
+      return;
+    }
+    if (input.control && key === 'd') command = 'bookmark';
+    if (input.control && input.shift && key === 'n') command = 'new-private-tab';
+    if (key === 'f11') command = 'fullscreen';
+    if (key === 'f4' && input.alt && deckyLaunch?.wasOpened()) command = 'return-to-steam';
+    if (key === 'f5' || (input.control && key === 'r')) command = 'reload';
+    if (input.alt && key === 'arrowleft') command = 'back';
+    if (input.alt && key === 'arrowright') command = 'forward';
+    if (input.alt && key === 'home') command = 'home';
+    if (command) {
+      event.preventDefault();
+      action(command);
+    }
+  }
+
+  function onAction(event, name, value) {
+    if (event.sender === chrome) action(name, value);
+    if (event.sender === active.view.webContents &&
+        ['address', 'previous-tab', 'next-tab', 'tabs', 'bookmarks', 'toolbar', 'new-tab'].includes(name)) action(name, value === true);
+  }
+
+  function onPointer(event, type, x, y, delta) {
+    const { view } = active;
+    const page = view.webContents;
+    if (event.sender !== page || keyboardVisible || !page.isFocused() || !window.isFocused()) return;
+    const bounds = view.getBounds();
+    if (![x, y].every(Number.isInteger) || x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return;
+    if (type === 'move') page.sendInputEvent({ type: 'mouseMove', x, y });
+    if (type === 'click') {
+      page.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      page.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    }
+    if (type === 'scroll' && Number.isFinite(delta)) {
+      page.sendInputEvent({ type: 'mouseWheel', x, y, deltaY: Math.max(-120, Math.min(120, delta)) });
+    }
+  }
+
+  function onTextFocus(event, rect, multiline) {
+    if (!steamKeyboard || !window.isFocused() || keyboardVisible) return;
+    const page = active.view.webContents;
+    if (event.sender !== chrome && event.sender !== page) return;
+    if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite)) return;
+    const bounds = window.getContentBounds();
+    const offset = event.sender === page ? active.view.getBounds().y : 0;
+    const [x, y, width, height] = rect;
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 || x >= bounds.width || y + offset >= bounds.height) return;
+    textTarget = event.sender;
+    steamKeyboard.request([
+      bounds.x + Math.round(x),
+      bounds.y + offset + Math.round(y),
+      Math.round(Math.min(width, bounds.width - x)),
+      Math.round(Math.min(height, bounds.height - y - offset)),
+    ], multiline === true);
+    refreshKeyboard();
+  }
+
+  function createTab(url = null, foreground = true, keepPanel = false, restored = null, privacy = active?.privacy) {
+    const view = new WebContentsView({ webPreferences: { ...webPreferences, session: privacy?.browser || browsing } });
+    const tab = {
+      id: ++nextId, view, privacy, showPage: restored?.showPage || false, failure: '', blockedPopups: 0,
+      pendingURL: restored?.url, rememberedURL: restored?.url, rememberedTitle: restored?.title,
+    };
+    const page = view.webContents;
+    tabs.push(tab);
+    view.setVisible(false);
+    view.setBackgroundColor('#ffffff');
+    window.contentView.addChildView(view);
+    page.on('before-input-event', (event, input) => {
+      if (tab === active) onShortcut(event, input);
+    });
+    page.on('enter-html-full-screen', () => {
+      if (tab !== active || !view.getVisible()) return;
+      fullscreenTab = tab;
+      resize();
+      update();
+    });
+    page.on('leave-html-full-screen', () => {
+      if (fullscreenTab === tab) fullscreenTab = undefined;
+      if (tab === active) {
+        resize();
+        update();
+      }
+    });
+    page.on('dom-ready', () => {
+      broadcastInput(page);
+      syncPageControls(tab);
+      (privacy?.adblock || adblock).decorate(page);
+    });
+    for (const event of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
+      page.on(event, (navigation, url) => {
+        if (!webURL(navigation.url ?? url)) navigation.preventDefault();
+      });
+    }
+    page.setWindowOpenHandler(({ url }) => {
+      const target = webURL(url);
+      const opener = page.getURL() || tab.rememberedURL;
+      // Drive may deliver an authorized download through its own download-host window.
+      const driveDownload = target && isDriveDownload(opener, target) &&
+        Date.now() - (tab.lastGesture || 0) < 1500;
+      if (!driveDownload) {
+        tab.blockedPopups += 1;
+        if (tab === active) update();
+        return { action: 'deny' };
+      }
+      tab.lastGesture = 0;
+      setImmediate(() => {
+        if (!closing && tabs.includes(tab)) createTab(target, true, false, null, tab.privacy || null);
+      });
+      return { action: 'deny' };
+    });
+    page.on('did-start-loading', () => {
+      if (textTarget === page) resetText();
+      tab.failure = '';
+      update();
+    });
+    page.on('did-navigate', (_event, url) => {
+      tab.preview = undefined;
+      tab.blockedPopups = 0;
+        if (webURL(url)) tab.rememberedURL = webURL(url);
+      saveTabsSoon();
+      if (tab === active && panel === 'videos') {
+        videoSearch = undefined;
+        panel = 'downloads';
+      }
+      update();
+    });
+    page.on('did-stop-loading', update);
+    page.on('did-navigate-in-page', (_event, url, mainFrame) => {
+      if (mainFrame && webURL(url)) {
+        tab.rememberedURL = webURL(url);
+        syncPageControls(tab);
+        saveTabsSoon();
+      }
+      update();
+    });
+    page.on('page-title-updated', (_event, title) => {
+      tab.rememberedTitle = title;
+      saveTabsSoon();
+      update();
+    });
+    page.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+      if (!mainFrame || code === -3) return;
+      tab.failure = description;
+      update();
+    });
+    if (active) view.setBounds(active.view.getBounds());
+    if (foreground) activate(tab, { keepPanel });
+    if (url) navigate(tab, url);
+    else update();
+    return tab;
+  }
+
+  chrome.on('before-input-event', onShortcut);
+  chrome.on('dom-ready', () => broadcastInput(chrome));
+
+  function onUserLink(event, address, intent) {
+    if (event.sender !== active?.view.webContents || !active.view.getVisible()) return;
+    const url = typeof address === 'string' ? webURL(address) : null;
+    if (!url) return;
+    if (intent === 'download') {
+      openDownloads();
+      startDownload(event.sender, url);
+    } else if (intent === 'background-tab' || intent === 'foreground-tab') {
+      createTab(url, intent === 'foreground-tab');
+    }
+  }
+
+  function onPageGesture(event) {
+    if (event.sender === active?.view.webContents && active.view.getVisible()) active.lastGesture = Date.now();
+  }
+
+  async function onVideoButton(event, source) {
+    const tab = active;
+    if (event.sender !== tab?.view.webContents || !tab.view.getVisible() || !preferences.read().videoButton) return;
+    const page = tab.view.webContents;
+    const location = page.getURL();
+    const youtube = youtubeVideoURL(location);
+    if (youtube) {
+      openDownloads();
+      downloadsFor(tab).startVideo(youtube, page.getTitle());
+      return;
+    }
+    if (typeof source !== 'string' || source.length > 32_768) return;
+    const url = webURL(source);
+    if (!url) return;
+    const sources = await findVideoSources(page).catch(() => []);
+    if (closing || active !== tab || page.getURL() !== location ||
+        !tab.view.getVisible() || !preferences.read().videoButton) return;
+    const matched = sources.find((item) => item.url === url);
+    if (!matched) return;
+    openDownloads();
+    if (matched.kind === 'youtube') downloadsFor(tab).startVideo(matched.url, matched.name);
+    else startDownload(page, matched.url);
+  }
+
+  ipcMain.on('video-button-click', onVideoButton);
+  ipcMain.on('page-gesture', onPageGesture);
+  ipcMain.on('user-link', onUserLink);
+  ipcMain.on('browser-action', onAction);
+  ipcMain.on('page-pointer', onPointer);
+  ipcMain.on('text-field-focus', onTextFocus);
+  window.on('resize', resize);
+  window.on('focus', update);
+  window.on('enter-full-screen', update);
+  window.on('leave-full-screen', update);
+  function onResume() {
+    resize();
+    refreshKeyboard();
+    if (active) {
+      broadcast();
+      syncPageControls(active);
+    }
+    update();
+  }
+  powerMonitor.on('resume', onResume);
+  window.on('close', () => {
+    saveTabs();
+    browsing.flushStorageData();
+    void browsing.cookies.flushStore().catch(() => {});
+  });
+  window.on('closed', () => {
+    ipcMain.removeListener('video-button-click', onVideoButton);
+    ipcMain.removeListener('page-gesture', onPageGesture);
+    ipcMain.removeListener('user-link', onUserLink);
+    ipcMain.removeListener('browser-action', onAction);
+    ipcMain.removeListener('page-pointer', onPointer);
+    ipcMain.removeListener('text-field-focus', onTextFocus);
+    clearInterval(keyboardTimer);
+    clearInterval(preferencesTimer);
+    powerMonitor.removeListener('resume', onResume);
+    controller?.kill();
+    closing = true;
+    clearTimeout(saveTabsTimer);
+    adblock.close();
+    downloads.close();
+    for (const privacy of new Set(tabs.map((tab) => tab.privacy).filter(Boolean))) {
+      privacy.adblock.close();
+      privacy.downloads.close();
+    }
+    for (const tab of tabs) tab.view.webContents.close();
+    window = null;
+  });
+
+  const restore = tabSession.restore();
+  if (restore.tabs.length) {
+    for (const tab of restore.tabs) createTab(null, false, false, tab);
+    activate(tabs[restore.index]);
+  } else createTab();
+  chrome.once('did-finish-load', update);
+  window.loadFile('index.html');
+  const browserWindow = window;
+  if (gaming) void gamescopeRoot().then((root) => {
+    if (!root || browserWindow.isDestroyed()) return;
+    deckyLaunch = createGamescopeLaunch(browserWindow, root);
+    if (pendingDeckyLaunch) {
+      pendingDeckyLaunch = false;
+      deckyLaunch.show();
+    }
+    update();
+    return enableGamescopeTouch(browserWindow, root);
+  }).catch(() => {});
+}
+
+if (app.requestSingleInstanceLock()) {
+  app.on('second-instance', (_event, arguments_) => {
+    if (arguments_.includes('--decky-launch') && gaming) {
+      if (deckyLaunch) deckyLaunch.show();
+      else pendingDeckyLaunch = true;
+      return;
+    }
+    if (window?.isMinimized()) window.restore();
+    window?.show();
+    window?.focus();
+  });
+  app.whenReady().then(createWindow);
+} else {
+  app.quit();
+}
+app.on('window-all-closed', () => app.quit());

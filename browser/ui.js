@@ -1,0 +1,722 @@
+const address = document.querySelector('#address');
+const addressDock = document.querySelector('#address-dock');
+const homeAddress = document.querySelector('#home-address');
+const toolbarAddress = document.querySelector('#toolbar-address');
+const toolbarStatus = document.querySelector('#toolbar-status');
+const navigation = document.querySelector('#browser-navigation');
+const bookmarkLinks = document.querySelector('#bookmark-links');
+const status = document.querySelector('#status');
+const panelStatus = document.querySelector('#panel-status');
+const resume = document.querySelector('#resume');
+const keyboardDownload = document.querySelector('#download-master-keyboard');
+const reload = document.querySelector('[data-action=reload]');
+const tabList = document.querySelector('#tab-items');
+const svgNamespace = 'http://www.w3.org/2000/svg';
+let lastURL = '';
+let lastTab;
+let bookmarkSignature;
+let panelSignature;
+let currentState;
+let notice;
+let currentLanguage = 'en';
+let clearSiteOrigin;
+
+const translations = {
+  en: {
+    toolbar: 'Browser tools', toolbarPosition: 'Toolbar position', toolbarTop: 'Top', toolbarBottom: 'Bottom', appearance: 'Appearance', privacy: 'Privacy', media: 'Video',
+    privateTab: 'Private tab', newPrivateTab: 'New private tab', newRegularTab: 'New regular tab',
+    privateSession: 'Private tabs keep their browsing session in memory.',
+    siteData: 'Website data', clearSite: 'Clear website data', clear: 'Clear', clearing: 'Clearing…',
+    confirmSite: 'Clear cookies and data for {site}? This may sign you out on related subdomains.',
+    'site-data-cleared': 'Website data cleared.', 'site-data-error': 'Could not clear website data.',
+    theme: 'Theme', darkTheme: 'Dark', lightTheme: 'Light', returnToSteam: 'Return to Steam',
+    openSteamMenu: 'Steam menu', quitBrowser: 'Quit browser',
+    downloadKeyboard: 'Download Master Keyboard', findingRelease: 'Preparing download…',
+    'keyboard-download-error': 'Could not find the latest Master Keyboard release.',
+    videoButton: 'Show download button on videos', downloadFromPage: 'Download video on this page',
+    navigation: 'Navigation', back: 'Back', forward: 'Forward', reload: 'Reload',
+    stop: 'Stop loading', home: 'Home', address: 'Address or search term',
+    placeholder: 'Search or enter a URL', go: 'Go', language: 'Language', search: 'Search',
+    fullscreen: 'Fullscreen', addressShort: 'Address', history: 'History',
+    resume: 'Resume page', pointer: 'Pointer', scroll: 'Scroll', select: 'Select',
+    done: 'Done',
+    searchWeb: 'Search the web', tabs: 'Tabs', allTabs: 'All tabs', bookmarks: 'Bookmarks', settings: 'Settings', newTab: 'New tab',
+    bookmarkBar: 'Bookmarks bar',
+    closeTab: 'Close tab', saveBookmark: 'Save current page', removeBookmark: 'Remove bookmark',
+    emptyBookmarks: 'Save a page to open it here.', searchEngine: 'Search engine',
+    tabHint: 'Use LB and RB to switch tabs.', preferencesError: 'Could not save your changes.',
+    'video-starting': 'Getting the video…', 'video-error': 'Could not download this video',
+    'video-access': 'YouTube is asking for verification or sign-in',
+    videos: 'Videos on this page',
+    adblockOn: 'Ads and pop-ups are blocked automatically.',
+    on: 'On', off: 'Off', popupCount: 'Pop-ups blocked on this page: {count}',
+    adblockUnavailable: 'Network filters unavailable', pasteDownload: 'Paste & download',
+    documentsFolder: 'Documents', desktopFolder: 'Desktop', folderPath: 'Folder path', goToFolder: 'Go',
+    systemFolder: 'System picker',
+    lookingForVideos: 'Looking for video files…', noVideos: 'No downloadable video found. Play the video and try again.',
+    downloads: 'Downloads', activeDownloads: 'Downloads ({count} active)', 'download-folder': 'Choose folder', downloadLink: 'Download link',
+    downloadURL: 'File URL', addDownload: 'Download', saveTo: 'Save to', noDownloads: 'No downloads yet.',
+    selectFolder: 'Use this folder', parentFolder: 'Up one level', homeFolder: 'Home folder',
+    defaultFolder: 'Downloads folder', folderUnavailable: 'This folder is unavailable.',
+    pause: 'Pause', resumeDownload: 'Resume', cancel: 'Cancel', retry: 'Retry',
+    removeDownload: 'Remove', removeDownloadEntry: 'Remove from downloads',
+    connections: '{count} connections', showFile: 'Show in folder', progressing: 'Downloading', paused: 'Paused', completed: 'Complete',
+    cancelled: 'Cancelled', interrupted: 'Interrupted', 'folder-error': 'Could not save to this folder',
+    loading: 'Loading…', invalid: 'Enter an HTTP(S) address or a search term.',
+  },
+  vi: {
+    toolbar: 'Công cụ trình duyệt', toolbarPosition: 'Vị trí thanh công cụ', toolbarTop: 'Trên', toolbarBottom: 'Dưới', appearance: 'Giao diện', privacy: 'Riêng tư', media: 'Video',
+    privateTab: 'Tab riêng tư', newPrivateTab: 'Mở tab riêng tư', newRegularTab: 'Mở tab thường',
+    privateSession: 'Phiên duyệt riêng tư được giữ trong bộ nhớ.',
+    siteData: 'Dữ liệu website', clearSite: 'Xóa dữ liệu website', clear: 'Xóa', clearing: 'Đang xóa…',
+    confirmSite: 'Xóa cookie và dữ liệu của {site}? Bạn có thể bị đăng xuất ở các tên miền phụ liên quan.',
+    'site-data-cleared': 'Đã xóa dữ liệu website.', 'site-data-error': 'Không thể xóa dữ liệu website.',
+    theme: 'Chế độ màu', darkTheme: 'Tối', lightTheme: 'Sáng', returnToSteam: 'Quay lại Steam',
+    openSteamMenu: 'Mở menu Steam', quitBrowser: 'Thoát trình duyệt',
+    downloadKeyboard: 'Tải Master Keyboard', findingRelease: 'Đang chuẩn bị tải…',
+    'keyboard-download-error': 'Không tìm được bản phát hành Master Keyboard mới nhất.',
+    videoButton: 'Hiện nút tải trên video', downloadFromPage: 'Tải video trên trang này',
+    navigation: 'Điều hướng', back: 'Quay lại', forward: 'Đi tới', reload: 'Tải lại',
+    stop: 'Dừng tải', home: 'Trang chủ', address: 'Địa chỉ hoặc từ khóa',
+    placeholder: 'Từ khóa hoặc URL', go: 'Mở', language: 'Ngôn ngữ', search: 'Tìm kiếm',
+    fullscreen: 'Toàn màn hình', addressShort: 'Địa chỉ', history: 'Lịch sử',
+    resume: 'Quay lại trang', pointer: 'Con trỏ', scroll: 'Cuộn', select: 'Chọn',
+    done: 'Xong',
+    searchWeb: 'Tìm trên web', tabs: 'Tab', allTabs: 'Tất cả tab', bookmarks: 'Dấu trang', settings: 'Cài đặt', newTab: 'Tab mới',
+    bookmarkBar: 'Thanh dấu trang',
+    closeTab: 'Đóng tab', saveBookmark: 'Lưu trang hiện tại', removeBookmark: 'Xóa dấu trang',
+    emptyBookmarks: 'Lưu một trang để mở lại tại đây.', searchEngine: 'Công cụ tìm kiếm',
+    tabHint: 'Dùng LB và RB để chuyển tab.', preferencesError: 'Không thể lưu thay đổi.',
+    'video-starting': 'Đang nhận video…', 'video-error': 'Không tải được video này',
+    'video-access': 'YouTube yêu cầu xác minh hoặc đăng nhập',
+    videos: 'Video trên trang',
+    adblockOn: 'Quảng cáo và pop-up được chặn tự động.',
+    on: 'Bật', off: 'Tắt', popupCount: 'Số pop-up đã chặn trên trang: {count}',
+    adblockUnavailable: 'Chưa tải được bộ lọc mạng', pasteDownload: 'Dán và tải',
+    documentsFolder: 'Tài liệu', desktopFolder: 'Màn hình nền', folderPath: 'Đường dẫn thư mục', goToFolder: 'Đi',
+    systemFolder: 'Chọn bằng hệ thống',
+    lookingForVideos: 'Đang tìm tệp video…', noVideos: 'Chưa thấy video tải được. Hãy bật phát video rồi thử lại.',
+    downloads: 'Tải xuống', activeDownloads: 'Tải xuống ({count} đang tải)', 'download-folder': 'Chọn thư mục', downloadLink: 'Link tải',
+    downloadURL: 'Địa chỉ tệp', addDownload: 'Tải', saveTo: 'Lưu vào', noDownloads: 'Chưa có lượt tải.',
+    selectFolder: 'Dùng thư mục này', parentFolder: 'Lên một cấp', homeFolder: 'Thư mục cá nhân',
+    defaultFolder: 'Thư mục tải xuống', folderUnavailable: 'Không truy cập được thư mục này.',
+    pause: 'Tạm dừng', resumeDownload: 'Tiếp tục', cancel: 'Hủy', retry: 'Thử lại',
+    removeDownload: 'Xóa mục', removeDownloadEntry: 'Xóa khỏi danh sách tải',
+    connections: '{count} luồng', showFile: 'Mở thư mục', progressing: 'Đang tải', paused: 'Đã tạm dừng', completed: 'Hoàn tất',
+    cancelled: 'Đã hủy', interrupted: 'Gián đoạn', 'folder-error': 'Không thể lưu vào thư mục này',
+    loading: 'Đang tải…', invalid: 'Hãy nhập địa chỉ HTTP(S) hoặc từ khóa tìm kiếm.',
+  },
+};
+
+function icon(name) {
+  const image = document.createElementNS(svgNamespace, 'svg');
+  image.classList.add('icon');
+  image.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(svgNamespace, 'use');
+  use.setAttribute('href', '#i-' + name);
+  image.append(use);
+  return image;
+}
+
+function renderBookmarkBar(bookmarks) {
+  const signature = JSON.stringify(bookmarks);
+  if (signature === bookmarkSignature) return;
+  bookmarkSignature = signature;
+  bookmarkLinks.replaceChildren(...bookmarks.map(({ url, title }) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tool-button';
+    button.textContent = title || url;
+    button.title = url;
+    button.addEventListener('click', () => window.deck.action('open', url));
+    return button;
+  }));
+}
+
+function updateStatus() {
+  const copy = translations[currentLanguage];
+  const pageMessage = currentState?.visible &&
+    (currentState.failure || (currentState.loading ? copy.loading : ''));
+  const message = notice ? copy[notice] : pageMessage || '';
+  if (status.textContent !== message) status.textContent = message;
+  reload.dataset.label = currentState?.loading ? 'stop' : 'reload';
+  const reloadLabel = copy[reload.dataset.label];
+  reload.setAttribute('aria-label', reloadLabel);
+  reload.title = reloadLabel;
+  reload.querySelector('use').setAttribute('href', currentState?.loading ? '#i-close' : '#i-reload');
+  const downloadCount = currentState?.downloadCount || 0;
+  const count = document.querySelector('#download-count');
+  count.hidden = downloadCount === 0;
+  count.textContent = downloadCount;
+  keyboardDownload.hidden = !currentState?.showKeyboardDownload;
+  keyboardDownload.disabled = !!currentState?.keyboardDownloadPending;
+  keyboardDownload.textContent = keyboardDownload.disabled ? copy.findingRelease : copy.downloadKeyboard;
+  document.querySelector('#open-downloads').setAttribute('aria-label',
+    downloadCount ? copy.activeDownloads.replace('{count}', downloadCount) : copy.downloads);
+}
+
+function setLanguage(locale) {
+  currentLanguage = Object.hasOwn(translations, locale) ? locale : 'en';
+  const copy = translations[currentLanguage];
+  document.documentElement.lang = currentLanguage;
+  window.deck.action('ui-language', currentLanguage);
+  for (const element of document.querySelectorAll('[data-text]')) {
+    element.textContent = copy[element.dataset.text];
+  }
+  for (const element of document.querySelectorAll('[data-label]')) {
+    const label = copy[element.dataset.label];
+    element.setAttribute('aria-label', label);
+    if (element instanceof HTMLButtonElement) element.title = label;
+  }
+  address.placeholder = copy.placeholder;
+  updateStatus();
+  renderTabs();
+  renderPanel();
+}
+
+address.form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  window.deck.action('open', address.value);
+});
+
+document.querySelectorAll('button[data-action], button[data-panel]').forEach((button) => {
+  button.addEventListener('click', () => {
+    if (button.dataset.panel) window.deck.action('panel', button.dataset.panel);
+    else window.deck.action(button.dataset.action);
+  });
+});
+
+window.deck.onAddress(() => {
+  address.focus();
+  address.select();
+});
+window.deck.onAddressError(() => {
+  notice = 'invalid';
+  updateStatus();
+});
+window.deck.onNotice((message) => {
+  if (!Object.hasOwn(translations[currentLanguage], message)) return;
+  notice = message;
+  updateStatus();
+});
+window.deck.onState((state) => {
+  currentState = state;
+  document.documentElement.dataset.theme = state.theme;
+  document.body.dataset.toolbarPosition = state.toolbarPosition;
+  document.body.dataset.keyboard = state.steamKeyboardOpen ? 'open' : 'closed';
+  document.getElementById('steam-menu').hidden = !state.steamMenu;
+  document.getElementById('return-to-steam').hidden = !state.deckyLaunch;
+  notice = undefined;
+  const visibleURL = state.visible ? state.url : '';
+  if (state.activeId !== lastTab || visibleURL !== lastURL) {
+    if (state.activeId !== lastTab || document.activeElement !== address || !state.visible) {
+      address.value = visibleURL;
+    }
+    lastURL = visibleURL;
+    lastTab = state.activeId;
+  }
+  document.querySelector('[data-action=back]').disabled = !state.back;
+  document.querySelector('[data-action=forward]').disabled = !state.forward;
+  reload.disabled = !state.url && !state.loading && !state.failure;
+  resume.hidden = !state.url;
+  renderTabs();
+  renderBookmarkBar(state.bookmarks);
+  updateStatus();
+  renderPanel();
+});
+
+window.deck.onPreferencesError(() => {
+  notice = 'preferencesError';
+  updateStatus();
+});
+window.deck.onChromeFocus((control) => {
+  document.getElementById(control)?.focus();
+});
+window.deck.onPanel(() => {
+  const panel = document.querySelector('#browser-panel');
+  (panel.querySelector('button:enabled[data-primary]') || panel.querySelector('button'))?.focus();
+});
+
+address.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') window.deck.action('page');
+});
+
+window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
+  const focused = document.activeElement;
+  const scope = currentState?.panel ? document.querySelector('#browser-panel') : document;
+  const controls = [...scope.querySelectorAll('button:enabled, input, select')]
+    .filter((control) => !control.closest('[hidden]'));
+  if (cancel) {
+    window.deck.action('page');
+  } else if (accept && focused === address) {
+    if (address.value.trim()) address.form.requestSubmit();
+    else window.deck.action('address', true);
+  } else if (accept && (focused.id === 'download-url' || focused.id === 'folder-path')) {
+    window.deck.showSteamKeyboard();
+  } else if (accept && controls.includes(focused)) {
+    focused.click();
+  } else if (currentState?.panel && (left || right || up || down) && scope.contains(focused)) {
+    const groups = [...scope.querySelectorAll('.panel-header, #panel-controls, .panel-row, .download-row, .settings-row')]
+      .map((row) => [...row.querySelectorAll('button:enabled, input:enabled')])
+      .filter((row) => row.length);
+    const cardRows = new Map();
+    for (const card of scope.querySelectorAll('.preview-card')) {
+      const y = card.offsetTop;
+      if (!cardRows.has(y)) cardRows.set(y, []);
+      cardRows.get(y).push(...card.querySelectorAll('button'));
+    }
+    groups.push(...cardRows.values());
+    const row = groups.findIndex((group) => group.includes(focused));
+    if (row < 0) return;
+    const column = groups[row].indexOf(focused);
+    const target = groups[Math.max(0, Math.min(groups.length - 1, row + Number(down) - Number(up)))];
+    target[Math.max(0, Math.min(target.length - 1, column + Number(right) - Number(left)))]?.focus();
+  } else if ((up || down) && controls.includes(focused)) {
+    const rows = [
+      controls.filter((control) => control.closest('.tab-strip')),
+      controls.filter((control) => control.closest('nav')),
+      controls.filter((control) => control.closest('#bookmarks-bar')),
+      controls.filter((control) => control.closest('#home-address')),
+      controls.filter((control) => control === resume || control === keyboardDownload),
+    ].filter((row) => row.length);
+    const row = rows.findIndex((controlsInRow) => controlsInRow.includes(focused));
+    const center = (control) => {
+      const { x, width } = control.getBoundingClientRect();
+      return x + width / 2;
+    };
+    const target = rows[row + (up ? -1 : 1)];
+    if (row >= 0 && target) {
+      const x = center(focused);
+      target.reduce((nearest, control) =>
+        Math.abs(center(nearest) - x) <= Math.abs(center(control) - x) ? nearest : control).focus();
+    }
+  } else if (left || right || up || down || accept) {
+    const index = controls.indexOf(focused);
+    const next = index < 0 ? 0 : (index + (left || up ? -1 : 1) + controls.length) % controls.length;
+    controls[next]?.focus();
+  }
+});
+
+setLanguage(localStorage.getItem('language'));
+
+function renderPanel() {
+  const panel = document.querySelector('#browser-panel');
+  const home = document.querySelector('#browser-home');
+  const state = currentState;
+  const kind = state?.panel;
+  if (kind !== 'settings') clearSiteOrigin = undefined;
+  panel.hidden = !kind;
+  home.hidden = !!kind || !!state?.visible;
+  navigation.hidden = !state?.visible;
+  document.body.dataset.navigation = navigation.hidden ? 'hidden' : 'shown';
+  const addressSlot = home.hidden ? toolbarAddress : homeAddress;
+  if (addressDock.parentElement !== addressSlot) addressSlot.append(addressDock);
+  const statusSlot = kind ? panelStatus : home.hidden ? toolbarStatus : addressDock;
+  if (status.parentElement !== statusSlot) statusSlot.append(status);
+  for (const button of document.querySelectorAll('[data-panel]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.panel === kind));
+  }
+  if (!kind) {
+    panelSignature = undefined;
+    return;
+  }
+  const copy = translations[currentLanguage];
+  const marked = state.bookmarks.some((item) => item.url === state.url);
+  const content = {
+    tabs: [state.tabs, state.activeId], bookmarks: [state.bookmarks, state.url, state.private],
+    settings: [state.engine, state.adblockAvailable, state.blockedPopups, state.videoButton,
+      state.fullscreen, state.toolbarPosition, state.theme, state.private, state.url, state.canClearSite,
+      state.clearingSite, state.steamMenu, clearSiteOrigin],
+    downloads: [state.downloads, state.downloadFolder], 'download-folder': state.folderView, videos: state.videoSearch,
+  };
+  const signature = JSON.stringify([kind, currentLanguage, content[kind]]);
+  if (signature === panelSignature) return;
+  panelSignature = signature;
+
+  const previous = document.activeElement?.dataset.panelControl;
+  const controls = document.querySelector('#panel-controls');
+  const items = document.querySelector('#panel-items');
+  const removeSelector = '[data-panel-control^="remove-download-"]';
+  const previousRemoveIndex = [...items.querySelectorAll(removeSelector)].indexOf(document.activeElement);
+  document.querySelector('#panel-title').textContent = copy[kind];
+  const controlsKey = JSON.stringify([kind, currentLanguage, state.downloadFolder]);
+  const keepControls = kind === 'downloads' && controls.dataset.key === controlsKey;
+  const draft = controls.querySelector('#download-url')?.value;
+  if (!keepControls) controls.replaceChildren();
+  controls.dataset.key = controlsKey;
+  items.replaceChildren();
+  items.classList.toggle('preview-grid', kind === 'tabs');
+
+  function button(label, name, fn, primary = false) {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.textContent = label;
+    control.dataset.panelControl = name;
+    if (primary) control.dataset.primary = '';
+    control.addEventListener('click', fn);
+    return control;
+  }
+
+  function iconButton(label, image, name, fn) {
+    const control = button('', name, fn);
+    control.className = 'icon-button';
+    control.setAttribute('aria-label', label);
+    control.title = label;
+    control.append(icon(image));
+    return control;
+  }
+
+  function hint(label) {
+    const line = document.createElement('p');
+    line.textContent = label;
+    return line;
+  }
+
+  function row(open, secondary) {
+    const item = document.createElement('div');
+    item.className = 'panel-row';
+    item.append(open);
+    if (secondary) item.append(secondary);
+    items.append(item);
+  }
+
+  if (kind === 'tabs') {
+    controls.append(button(copy.newTab, 'new-tab', () => window.deck.action('new-tab')), hint(copy.tabHint));
+    for (const tab of state.tabs) {
+      const selectTab = button(tabLabel(tab, copy), 'tab-' + tab.id,
+        () => window.deck.action('switch-tab', tab.id), tab.id === state.activeId);
+      const title = selectTab.textContent;
+      if (tab.id === state.activeId) selectTab.setAttribute('aria-current', 'true');
+      selectTab.title = tab.url || title;
+      const frame = document.createElement('span');
+      frame.className = 'preview-image';
+      if (tab.preview) {
+        const image = document.createElement('img');
+        image.src = tab.preview;
+        image.alt = '';
+        frame.append(image);
+      } else {
+        frame.textContent = tab.url ? new URL(tab.url).hostname : copy.newTab;
+      }
+      const caption = document.createElement('span');
+      caption.className = 'preview-caption';
+      caption.textContent = title;
+      selectTab.replaceChildren(frame, caption);
+      const close = iconButton(copy.closeTab + ': ' + title, 'close', 'close-' + tab.id,
+        () => window.deck.action('close-tab', tab.id));
+      close.classList.add('preview-close');
+      const card = document.createElement('div');
+      card.className = 'preview-card';
+      card.append(selectTab, close);
+      items.append(card);
+    }
+  } else if (kind === 'bookmarks') {
+    const save = button(marked ? copy.removeBookmark : copy.saveBookmark, 'bookmark-current',
+      () => window.deck.action('bookmark'), true);
+    save.disabled = !state.url || state.private;
+    controls.append(save);
+    if (!state.bookmarks.length) items.append(hint(copy.emptyBookmarks));
+    for (const entry of state.bookmarks) {
+      const open = button(entry.title, 'open-' + entry.url, () => window.deck.action('open', entry.url), !state.url);
+      open.title = entry.url;
+      const remove = iconButton(copy.removeBookmark + ': ' + entry.title, 'close', 'remove-' + entry.url,
+        () => window.deck.action('remove-bookmark', entry.url));
+      row(open, remove);
+    }
+  } else if (kind === 'downloads') {
+    if (!keepControls) {
+      const folder = document.createElement('div');
+      folder.className = 'download-location';
+      const location = document.createElement('div');
+      const label = document.createElement('strong');
+      label.textContent = copy.saveTo;
+      const destination = hint(state.downloadFolder);
+      destination.className = 'download-path';
+      location.append(label, destination);
+      folder.append(location,
+        button(copy['download-folder'], 'choose-folder', () => window.deck.action('download-folder'), true));
+      controls.append(folder);
+      const form = document.createElement('form');
+      form.className = 'download-form';
+      const input = document.createElement('input');
+      input.id = 'download-url';
+      input.dataset.panelControl = 'download-url';
+      input.setAttribute('aria-label', copy.downloadURL);
+      input.placeholder = copy.downloadLink;
+      input.type = 'url';
+      input.inputMode = 'url';
+      input.value = draft || '';
+      const submit = document.createElement('button');
+      submit.type = 'submit';
+      submit.dataset.panelControl = 'start-download';
+      submit.textContent = copy.addDownload;
+      form.append(input, submit, button(copy.pasteDownload, 'paste-download',
+        () => window.deck.action('download-paste')));
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!input.value.trim()) return;
+        window.deck.action('download-url', input.value);
+        input.value = '';
+      });
+      controls.append(form, button(copy.downloadFromPage, 'find-videos', () => window.deck.action('find-videos')));
+    }
+    controls.querySelector('[data-panel-control=find-videos]').disabled = !state.url;
+    if (!state.downloads.length) items.append(hint(copy.noDownloads));
+    for (const entry of state.downloads) {
+      const row = document.createElement('div');
+      row.className = 'download-row';
+      const details = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = entry.name;
+      title.title = entry.file;
+      const size = (bytes) => {
+        const mb = Math.max(0, Number(bytes) || 0) / 1048576;
+        return mb >= 1 ? mb.toFixed(1) + ' MB' : Math.round(mb * 1024) + ' KB';
+      };
+      const progress = hint(copy[entry.state] + ' · ' + size(entry.received) +
+        (entry.total > 0 ? ' / ' + size(entry.total) : ''));
+      details.append(title);
+      const summary = document.createElement('div');
+      summary.className = 'download-summary';
+      summary.append(progress);
+      if (entry.connections > 1) {
+        const mode = document.createElement('span');
+        mode.className = 'download-connections';
+        mode.textContent = copy.connections.replace('{count}', entry.connections);
+        summary.append(mode);
+      }
+      if (!entry.terminal && entry.total > 0) {
+        const percentage = document.createElement('span');
+        percentage.textContent = Math.min(100, Math.floor(entry.received * 100 / entry.total)) + '%';
+        summary.append(percentage);
+      }
+      details.append(summary);
+      if (!entry.terminal) {
+        const meter = document.createElement('progress');
+        meter.setAttribute('aria-label', title.textContent);
+        if (entry.total > 0) {
+          meter.max = entry.total;
+          meter.value = entry.received;
+        }
+        details.append(meter);
+      }
+      row.append(details);
+      const command = (key, label) => button(copy[label], key + entry.id,
+        () => window.deck.action('download-' + key, entry.id));
+      if (!entry.terminal) {
+        if (entry.state === 'progressing' && entry.kind !== 'youtube') row.append(command('pause', 'pause'));
+        else if (entry.canResume) row.append(command('resume', 'resumeDownload'));
+        row.append(command('cancel', 'cancel'));
+      } else if (entry.state === 'completed') row.append(command('reveal', 'showFile'));
+      else if (entry.url) row.append(command('retry', 'retry'));
+      if (entry.terminal) {
+        const remove = button(copy.removeDownload, 'remove-download-' + entry.id,
+          () => window.deck.action('download-remove', entry.id));
+        remove.setAttribute('aria-label', copy.removeDownloadEntry + ': ' + entry.name);
+        row.append(remove);
+      }
+      items.append(row);
+    }
+  } else if (kind === 'videos') {
+    const result = state.videoSearch;
+    if (result?.pending) items.append(hint(copy.lookingForVideos));
+    else if (!result?.sources.length) items.append(hint(copy.noVideos));
+    else {
+      for (const [index, source] of result.sources.entries()) {
+        const download = button(source.name, 'video-' + index,
+          () => window.deck.action('download-video', source.url), index === 0);
+        download.title = source.url;
+        row(download);
+      }
+    }
+  } else if (kind === 'download-folder') {
+    const folder = state.folderView;
+    const browse = (directory) => window.deck.action('folder-browse', directory);
+    const choose = button(copy.selectFolder, 'choose-current', () => window.deck.action('folder-select'), true);
+    choose.disabled = folder.inaccessible;
+    const pathForm = document.createElement('form');
+    pathForm.className = 'folder-path-form';
+    const address = document.createElement('input');
+    address.id = 'folder-path';
+    address.dataset.panelControl = 'folder-path';
+    address.setAttribute('aria-label', copy.folderPath);
+    address.value = folder.path;
+    const go = document.createElement('button');
+    go.type = 'submit';
+    go.dataset.panelControl = 'go-folder';
+    go.textContent = copy.goToFolder;
+    pathForm.append(address, go);
+    pathForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      browse(address.value);
+    });
+    controls.append(button(copy.parentFolder, 'parent-folder', () => browse(folder.parent)), pathForm,
+      ...folder.shortcuts.map(({ key, path }) => button(copy[key], key, () => browse(path))),
+      button(copy.systemFolder, 'system-folder', () => window.deck.action('system-folder')), choose);
+    if (folder.inaccessible) items.append(hint(copy.folderUnavailable));
+    for (const child of folder.entries) {
+      const open = button(child.name, 'folder-' + child.path, () => browse(child.path));
+      open.className = 'folder-entry';
+      open.prepend(icon('folder'));
+      row(open);
+    }
+  } else {
+    function group(label) {
+      const section = document.createElement('section');
+      section.className = 'settings-group';
+      const heading = document.createElement('h3');
+      heading.textContent = label;
+      section.append(heading);
+      items.append(section);
+      return section;
+    }
+
+    function setting(section, label, options) {
+      const line = document.createElement('div');
+      line.className = 'settings-row';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const actions = document.createElement('div');
+      actions.className = 'settings-options';
+      actions.append(...options);
+      line.append(name, actions);
+      section.append(line);
+    }
+
+    function toggle(section, label, id, enabled, fn) {
+      const control = button(enabled ? copy.on : copy.off, id, fn);
+      control.setAttribute('aria-pressed', String(enabled));
+      control.setAttribute('aria-label', label);
+      setting(section, label, [control]);
+    }
+
+    if (state.steamMenu) row(button(copy.quitBrowser, 'quit-browser', () => window.deck.action('quit-browser')));
+
+    const appearance = group(copy.appearance);
+    setting(appearance, copy.language, Object.entries({en: 'English', vi: 'Tiếng Việt'}).map(([id, label]) => {
+      const option = button(label, 'language-' + id, () => {
+        localStorage.setItem('language', id);
+        setLanguage(id);
+      }, id === currentLanguage);
+      option.setAttribute('aria-pressed', String(id === currentLanguage));
+      return option;
+    }));
+    setting(appearance, copy.toolbarPosition,
+      ['top', 'bottom'].map((position) => {
+        const option = button(position === 'top' ? copy.toolbarTop : copy.toolbarBottom, 'toolbar-' + position,
+          () => window.deck.action('toolbar-position', position));
+        option.setAttribute('aria-pressed', String(position === state.toolbarPosition));
+        return option;
+      }));
+    setting(appearance, copy.theme, ['dark', 'light'].map((theme) => {
+      const option = button(copy[theme + 'Theme'], 'theme-' + theme,
+        () => window.deck.action('theme', theme));
+      option.setAttribute('aria-pressed', String(theme === state.theme));
+      return option;
+    }));
+    toggle(appearance, copy.fullscreen, 'fullscreen', state.fullscreen, () => window.deck.action('fullscreen'));
+
+    const search = group(copy.search);
+    setting(search, copy.searchEngine, Object.entries({google: 'Google', duckduckgo: 'DuckDuckGo', bing: 'Bing', coccoc: 'Cốc Cốc'})
+      .map(([id, label]) => {
+        const engine = button(label, id, () => window.deck.action('engine', id));
+        engine.setAttribute('aria-pressed', String(id === state.engine));
+        return engine;
+      }));
+
+    const privacy = group(copy.privacy);
+    privacy.append(hint(state.adblockAvailable ? copy.adblockOn : copy.adblockUnavailable));
+    if (state.blockedPopups) privacy.append(hint(copy.popupCount.replace('{count}', state.blockedPopups)));
+    setting(privacy, copy.privateSession, [
+      button(state.private ? copy.newRegularTab : copy.newPrivateTab, 'private-mode',
+        () => window.deck.action(state.private ? 'new-regular-tab' : 'new-private-tab')),
+    ]);
+    if (state.canClearSite) {
+      const site = new URL(state.url);
+      if (clearSiteOrigin === site.origin) {
+        const cancel = button(copy.cancel, 'cancel-clear-site', () => {
+          clearSiteOrigin = undefined;
+          renderPanel();
+          items.querySelector('[data-panel-control=clear-site]')?.focus();
+        });
+        const confirm = button(copy.clear, 'confirm-clear-site', () => {
+          clearSiteOrigin = undefined;
+          window.deck.action('clear-site', site.origin);
+        });
+        setting(privacy, copy.confirmSite.replace('{site}', site.host), [cancel, confirm]);
+      } else {
+        const clear = button(state.clearingSite ? copy.clearing : copy.clearSite, 'clear-site', () => {
+          clearSiteOrigin = site.origin;
+          renderPanel();
+          items.querySelector('[data-panel-control=cancel-clear-site]')?.focus();
+        });
+        clear.disabled = state.clearingSite;
+        setting(privacy, site.host, [clear]);
+      }
+    }
+    const video = group(copy.media);
+    toggle(video, copy.videoButton, 'video-button', state.videoButton, () => window.deck.action('video-button'));
+    items.append(hint('Master Collection by Vincent'));
+  }
+  if (previous) {
+    const available = [...panel.querySelectorAll(':is(button,input):enabled[data-panel-control]')];
+    let next = available.find((button) => button.dataset.panelControl === previous);
+    if (!next && previousRemoveIndex >= 0 && kind === 'downloads') {
+      const removals = items.querySelectorAll(removeSelector);
+      next = removals[Math.min(previousRemoveIndex, removals.length - 1)];
+    }
+    (next || available[0])?.focus();
+  }
+}
+
+function tabLabel(tab, copy) {
+  const name = tab.title || tab.url;
+  if (tab.private) return name ? copy.privateTab + ' · ' + name : copy.privateTab;
+  return name || copy.newTab;
+}
+
+function renderTabs() {
+  if (!currentState) return;
+  const { tabs, activeId } = currentState;
+  const copy = translations[currentLanguage];
+  const rows = new Map([...tabList.children].map((element) => [Number(element.dataset.id), element]));
+  let reveal;
+  for (const tab of tabs) {
+    let row = rows.get(tab.id);
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'tab';
+      row.dataset.id = tab.id;
+      const open = document.createElement('button');
+      open.className = 'tab-open';
+      open.type = 'button';
+      open.addEventListener('click', () => window.deck.action('switch-tab', tab.id));
+      const close = document.createElement('button');
+      close.className = 'icon-button tab-close';
+      close.type = 'button';
+      close.append(icon('close'));
+      close.addEventListener('click', () => window.deck.action('close-tab', tab.id));
+      row.append(open, close);
+      tabList.append(row);
+    }
+    const [open, close] = row.children;
+    const title = tabLabel(tab, copy);
+    const current = tab.id === activeId;
+    if (current && !row.classList.contains('tab-active')) reveal = row;
+    row.classList.toggle('tab-active', current);
+    if (open.textContent !== title) open.textContent = title;
+    open.title = title;
+    if (current) open.setAttribute('aria-current', 'true');
+    else open.removeAttribute('aria-current');
+    close.title = copy.closeTab;
+    close.setAttribute('aria-label', copy.closeTab + ': ' + title);
+    rows.delete(tab.id);
+  }
+  for (const row of rows.values()) row.remove();
+  if (reveal) {
+    const tab = reveal.getBoundingClientRect();
+    const strip = tabList.getBoundingClientRect();
+    if (tab.left < strip.left) tabList.scrollLeft += tab.left - strip.left;
+    else if (tab.right > strip.right) tabList.scrollLeft += tab.right - strip.right;
+  }
+}

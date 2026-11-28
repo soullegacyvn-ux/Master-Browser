@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Master Browser</title>
+  <link rel="icon" href="assets/steam-icon.png" type="image/png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="ui.js"></script>
+</head>
+<body data-toolbar-position="top" data-navigation="hidden">
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M5 12h14m-7-7 7 7-7 7"/></symbol>
+    <symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.5 7M20 4v6h-6"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H3Zm6 10v-6h6v6"/></symbol>
+    <symbol id="i-add" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3Z"/></symbol>
+  </svg>
+  <header>
+    <div class="tab-strip" role="group" data-label="tabs" aria-label="Tabs">
+      <div id="tab-items"></div>
+      <button id="new-tab" class="icon-button" data-action="new-tab" data-label="newTab" aria-label="New tab">
+        <svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>
+      </button>
+      <div class="toolbar-actions" role="group" data-label="toolbar" aria-label="Browser tools">
+        <button class="tool-button" data-panel="tabs" data-text="allTabs" aria-pressed="false">All tabs</button>
+        <button id="open-downloads" class="tool-button" data-panel="downloads" aria-pressed="false">
+          <span data-text="downloads">Downloads</span><span id="download-count" hidden></span>
+        </button>
+        <button class="tool-button" data-panel="settings" data-text="settings" aria-pressed="false">Settings</button>
+        <button id="steam-menu" class="tool-button" data-action="steam-menu" data-text="openSteamMenu" hidden>Steam menu</button>
+        <button id="return-to-steam" class="tool-button" data-action="return-to-steam" data-text="returnToSteam" hidden>Return to Steam</button>
+      </div>
+    </div>
+    <nav id="browser-navigation" aria-label="Navigation" data-label="navigation" hidden>
+      <div class="nav-actions">
+        <button class="icon-button" data-action="back" data-label="back" aria-label="Back">
+          <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>
+        </button>
+        <button class="icon-button" data-action="forward" data-label="forward" aria-label="Forward">
+          <svg class="icon" aria-hidden="true"><use href="#i-forward"/></svg>
+        </button>
+        <button class="icon-button" data-action="reload" data-label="reload" aria-label="Reload">
+          <svg class="icon" aria-hidden="true"><use href="#i-reload"/></svg>
+        </button>
+        <button class="icon-button" data-action="home" data-label="home" aria-label="Home">
+          <svg class="icon" aria-hidden="true"><use href="#i-home"/></svg>
+        </button>
+      </div>
+      <div id="toolbar-address"></div>
+    </nav>
+    <div id="bookmarks-bar" role="group" data-label="bookmarkBar" aria-label="Bookmarks bar">
+      <div id="bookmark-links"></div>
+      <button class="tool-button" data-panel="bookmarks" data-text="bookmarks" aria-pressed="false">Bookmarks</button>
+    </div>
+    <div id="toolbar-status"></div>
+  </header>
+  <main id="browser-home">
+    <section class="welcome">
+      <h1>
+        <img class="brand-mark" src="assets/master-browser.png" width="34" height="34" alt="">
+        <span data-text="searchWeb">Search the web</span>
+      </h1>
+      <div id="home-address">
+        <div id="address-dock">
+          <form class="address-bar" role="search">
+            <input id="address" type="text" data-label="address" aria-label="Address or search term" aria-describedby="status" placeholder="Search or enter a URL" autocomplete="off" spellcheck="false">
+            <button type="submit" data-text="go">Go</button>
+          </form>
+          <div id="status" role="status"></div>
+        </div>
+      </div>
+      <button class="tool-button" data-action="page" id="resume" data-text="resume" hidden>Resume page</button>
+      <button class="tool-button" data-action="download-master-keyboard" id="download-master-keyboard" data-text="downloadKeyboard" hidden>Download Master Keyboard</button>
+    </section>
+  </main>
+  <section id="browser-panel" hidden aria-labelledby="panel-title">
+    <div class="panel-header">
+      <h2 id="panel-title"></h2>
+      <button class="tool-button" data-action="page"><kbd aria-hidden="true">B</kbd><span data-text="done">Done</span></button>
+    </div>
+    <div id="panel-status"></div>
+    <div id="panel-controls"></div>
+    <div id="panel-items"></div>
+  </section>
+</body>
+</html>

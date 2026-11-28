@@ -1,0 +1,5 @@
+node_modules/
+dist/
+assets/browser-kit/
+__pycache__/
+*.log

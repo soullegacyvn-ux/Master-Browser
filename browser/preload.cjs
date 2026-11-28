@@ -1,0 +1,353 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const chrome = process.argv.includes('--deck-chrome');
+const action = (name, value) => ipcRenderer.send('browser-action', name, value);
+
+const padCallbacks = new Set();
+let nativeController;
+let keyboardVisible = false;
+ipcRenderer.on('deck-input', (_event, controller, visible) => {
+  nativeController = controller;
+  keyboardVisible = visible;
+});
+
+function showKeyboard(element) {
+  if (!(element instanceof HTMLElement)) return;
+  const textArea = element instanceof HTMLTextAreaElement;
+  const editableInput = element instanceof HTMLInputElement &&
+    ['text', 'email', 'password', 'url', 'search', 'tel', 'number'].includes(element.type);
+  if (!(textArea || editableInput || element.isContentEditable) || element.readOnly ||
+      element.disabled || element.inputMode === 'none') return;
+  const rect = element.getBoundingClientRect();
+  ipcRenderer.send('text-field-focus', [
+    Math.max(0, rect.x), Math.max(0, rect.y),
+    Math.min(rect.right, innerWidth) - Math.max(0, rect.x),
+    Math.min(rect.bottom, innerHeight) - Math.max(0, rect.y),
+  ], textArea || element.isContentEditable);
+}
+
+function watchVideoButton() {
+  const embedded = 'iframe[src*="youtube.com/embed/"], iframe[src*="youtube-nocookie.com/embed/"]';
+  let settings = {};
+  let host;
+  let button;
+  let selected;
+  let timer;
+  let lastScan = -Infinity;
+  let anchors = [];
+
+  function candidate(element) {
+    if (element instanceof HTMLIFrameElement) {
+      try {
+        const url = new URL(element.src);
+        const id = url.pathname.match(/^\/embed\/([\w-]{11})\/?$/)?.[1];
+        if (url.protocol === 'https:' && id &&
+            ['www.youtube.com', 'youtube.com', 'www.youtube-nocookie.com', 'youtube-nocookie.com'].includes(url.hostname)) {
+          return { url: 'https://www.youtube.com/watch?v=' + id, playing: false };
+        }
+      } catch {}
+      return null;
+    }
+    if (element.mediaKeys || element.srcObject || element.closest('.ad-showing')) return null;
+    const playing = !element.paused && !element.ended;
+    if (settings.youtube) return { url: settings.youtube, playing };
+    const matches = [element.currentSrc, element.getAttribute('src'),
+      ...Array.from(element.querySelectorAll('source[src]'), (source) => source.src)];
+    for (const source of matches) {
+      if (!source) continue;
+      try {
+        const url = new URL(source, document.baseURI);
+        if (['http:', 'https:'].includes(url.protocol) && !/\.(m3u8|mpd|m4s|ts)$/i.test(url.pathname)) {
+          return { url: url.href, playing };
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  function createControls() {
+    host = document.createElement('deck-browser-video-control');
+    for (const [name, value] of Object.entries({
+      position: 'fixed', display: 'none', 'pointer-events': 'none',
+      'z-index': '2147483647', margin: '0', padding: '0', border: '0',
+    })) host.style.setProperty(name, value, 'important');
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const stylesheet = new CSSStyleSheet();
+    stylesheet.replaceSync(`
+      :host { display: flex; gap: 6px; }
+      button {
+        box-sizing: border-box; min-height: 48px; padding: 0 15px; pointer-events: auto;
+        background: #292929; color: #f1f1f1; border: 1px solid #515151;
+        border-radius: 7px; font: 650 16px system-ui, sans-serif;
+        white-space: nowrap; cursor: pointer;
+      }
+      button:hover { background: #343434; }
+      button:focus-visible { outline: 2px solid #dedede; outline-offset: 2px; }
+      @media (prefers-color-scheme: light) {
+        button { background: #fafafa; color: #161616; border-color: #858585; }
+        button:hover { background: #ededed; }
+        button:focus-visible { outline-color: #343434; }
+      }
+    `);
+    shadow.adoptedStyleSheets = [stylesheet];
+    button = document.createElement('button');
+    button.type = 'button';
+    button.addEventListener('pointerdown', (event) => event.stopPropagation());
+    button.addEventListener('click', (event) => {
+      if (!event.isTrusted || !settings.enabled || !selected) return;
+      event.preventDefault();
+      event.stopPropagation();
+      ipcRenderer.send('video-button-click', selected);
+    });
+    shadow.append(button);
+  }
+
+  function layout() {
+    if (!settings.enabled) return;
+    const now = performance.now();
+    const fullscreen = document.fullscreenElement;
+    if (now - lastScan > 600) {
+      anchors = Array.from(document.querySelectorAll('video, ' + embedded)).slice(0, 32);
+      lastScan = now;
+    }
+    let best;
+    if (document.visibilityState === 'visible' && !(fullscreen instanceof HTMLVideoElement)) {
+      for (const element of anchors) {
+        if (!element.isConnected || (fullscreen && !fullscreen.contains(element)) ||
+            !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        const rect = element.getBoundingClientRect();
+        const top = Math.max(0, rect.top);
+        const bottom = Math.min(innerHeight, rect.bottom);
+        const left = Math.max(0, rect.left);
+        const right = Math.min(innerWidth, rect.right);
+        if (right - left < 170 || bottom - top < 86) continue;
+        const source = candidate(element);
+        if (!source) continue;
+        const score = (right - left) * (bottom - top) + (source.playing ? innerWidth * innerHeight : 0);
+        if (!best || score > best.score) best = { url: source.url, top, bottom, right, score };
+      }
+    }
+    selected = best?.url;
+    if (!best || !document.documentElement) {
+      host?.style.setProperty('display', 'none', 'important');
+      return;
+    }
+    if (!host) createControls();
+    const parent = fullscreen || document.documentElement;
+    if (host.parentNode !== parent) parent.append(host);
+    const label = settings.language === 'vi' ? 'Tải video' : 'Download video';
+    if (button.getAttribute('aria-label') !== label) {
+      button.setAttribute('aria-label', label);
+      button.textContent = label;
+    }
+    host.style.setProperty('top', Math.round(Math.max(best.top + 8, best.bottom - 98)) + 'px', 'important');
+    host.style.setProperty('left', Math.round(best.right - 10) + 'px', 'important');
+    host.style.setProperty('transform', 'translateX(-100%)', 'important');
+    host.style.setProperty('display', 'flex', 'important');
+  }
+
+  ipcRenderer.on('video-button-settings', (_event, next) => {
+    settings = next;
+    if (settings.enabled) {
+      if (!timer) {
+        lastScan = -Infinity;
+        timer = setInterval(layout, 120);
+      }
+      layout();
+    } else {
+      clearInterval(timer);
+      timer = undefined;
+      selected = undefined;
+      host?.remove();
+    }
+  });
+}
+
+if (process.isMainFrame) {
+  ipcRenderer.on('scroll-text-into-view', () => {
+    document.activeElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  let lastGesture = -Infinity;
+  for (const eventName of ['pointerdown', 'keydown']) {
+    window.addEventListener(eventName, (event) => {
+      if (event.isTrusted) lastGesture = performance.now();
+    }, true);
+  }
+  window.addEventListener('focusin', (event) => {
+    if (event.isTrusted && performance.now() - lastGesture < 450) showKeyboard(event.composedPath()[0]);
+  }, true);
+  window.addEventListener('click', (event) => {
+    if (event.isTrusted && performance.now() - lastGesture < 450) showKeyboard(event.composedPath()[0]);
+  }, true);
+
+  if (!chrome) {
+    watchVideoButton();
+    for (const type of ['pointerdown', 'keydown']) {
+      window.addEventListener(type, (event) => {
+        if (event.isTrusted && !event.repeat) ipcRenderer.send('page-gesture');
+      }, true);
+    }
+    const directFile = /\.(?:zip|rar|7z|tar(?:\.gz|\.bz2|\.xz)?|tgz|deb|rpm|appimage|msi|exe|dmg|iso|apk)$/i;
+    function activateLink(event) {
+      if (!event.isTrusted || event.defaultPrevented || event.shiftKey || event.altKey ||
+          (event.button !== 0 && event.button !== 1)) return;
+      const link = event.composedPath().find((item) => item instanceof HTMLAnchorElement);
+      if (!link?.href || link.hasAttribute('download')) return;
+      let url;
+      try { url = new URL(link.href); } catch { return; }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+      if (event.button === 0 && !event.ctrlKey && !event.metaKey && directFile.test(url.pathname)) {
+        event.preventDefault();
+        ipcRenderer.send('user-link', url.href, 'download');
+      } else if (event.button === 1 || event.ctrlKey || event.metaKey || link.target.toLowerCase() === '_blank') {
+        event.preventDefault();
+        ipcRenderer.send('user-link', url.href, event.button === 1 || event.ctrlKey || event.metaKey
+          ? 'background-tab' : 'foreground-tab');
+      }
+    }
+    window.addEventListener('click', activateLink);
+    window.addEventListener('auxclick', activateLink);
+
+    if (location.protocol === 'https:' &&
+        ['www.youtube.com', 'youtube.com', 'm.youtube.com', 'www.youtube-nocookie.com'].includes(location.hostname)) {
+      let timer;
+      const selector = '.html5-video-player.ad-showing :is(.ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-skip-ad-button)';
+      function skipAvailableAd() {
+        if (document.visibilityState !== 'visible') return;
+        for (const button of document.querySelectorAll(selector)) {
+          if (button instanceof HTMLElement && !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
+              button.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+              button.getBoundingClientRect().width > 0 && button.getBoundingClientRect().height > 0) {
+            button.click();
+            break;
+          }
+        }
+      }
+      ipcRenderer.on('youtube-ad-skip', (_event, enabled) => {
+        if (!enabled) {
+          clearInterval(timer);
+          timer = undefined;
+        } else if (!timer) {
+          skipAvailableAd();
+          timer = setInterval(skipAvailableAd, 750);
+        }
+      });
+    }
+  }
+}
+
+if (chrome) {
+  contextBridge.exposeInMainWorld('deck', {
+    action,
+    showSteamKeyboard: () => showKeyboard(document.activeElement),
+    onPad: (callback) => { padCallbacks.add(callback); },
+    onState: (callback) => ipcRenderer.on('browser-state', (_event, state) => callback(state)),
+    onAddress: (callback) => ipcRenderer.on('focus-address', (_event, fromController) => {
+      callback();
+      if (fromController) showKeyboard(document.activeElement);
+    }),
+    onChromeFocus: (callback) => ipcRenderer.on('focus-chrome-control', (_event, control) => callback(control)),
+    onPanel: (callback) => ipcRenderer.on('focus-panel', () => callback()),
+    onPreferencesError: (callback) => ipcRenderer.on('preferences-error', () => callback()),
+    onAddressError: (callback) => ipcRenderer.on('address-error', () => callback()),
+    onNotice: (callback) => ipcRenderer.on('browser-notice', (_event, notice) => callback(notice)),
+  });
+}
+
+if (process.isMainFrame) {
+  ipcRenderer.on('exit-page-fullscreen', () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+  });
+  window.addEventListener('DOMContentLoaded', () => {
+    let previous = null;
+    let cursor;
+    let x;
+    let y;
+    let frameTime = performance.now();
+
+    function pointer(type, delta) {
+      ipcRenderer.send('page-pointer', type, Math.round(x), Math.round(y), delta);
+    }
+
+    function stick(value) {
+      const amount = Math.abs(value);
+      return amount < 0.19 ? 0 : Math.sign(value) * ((amount - 0.19) / 0.81) ** 1.45;
+    }
+
+    function showCursor() {
+      if (!cursor?.isConnected) {
+        cursor = document.createElement('div');
+        const styles = {
+          position: 'fixed', width: '16px', height: '16px', border: '2px solid white',
+          borderRadius: '50%', background: '#dedede', boxShadow: '0 0 0 2px #1e1e1e',
+          pointerEvents: 'none', zIndex: '2147483647', margin: '0', padding: '0',
+          inset: '0 auto auto 0', boxSizing: 'border-box',
+        };
+        for (const [name, value] of Object.entries(styles)) {
+          const cssName = name.replace(/[A-Z]/g, (letter) => '-' + letter.toLowerCase());
+          cursor.style.setProperty(cssName, value, 'important');
+        }
+        document.documentElement.append(cursor);
+      }
+      cursor.style.setProperty('transform', 'translate(' + (x - 8) + 'px,' + (y - 8) + 'px)', 'important');
+      cursor.style.setProperty('display', 'block', 'important');
+    }
+
+    window.addEventListener('mousemove', (event) => {
+      if (!cursor || (event.clientX === Math.round(x) && event.clientY === Math.round(y))) return;
+      cursor.style.setProperty('display', 'none', 'important');
+    });
+
+    function poll(now) {
+      requestAnimationFrame(poll);
+      const step = Math.min(32, now - frameTime);
+      frameTime = now;
+      const pad = !keyboardVisible && document.hasFocus() && (nativeController ||
+        Array.from(navigator.getGamepads?.() || [])
+          .filter((item) => item?.mapping === 'standard')
+          .map((item) => [item.buttons.map((button) => button.pressed), item.axes])[0]);
+      if (!pad) {
+        previous = null;
+        cursor?.style.setProperty('display', 'none', 'important');
+        return;
+      }
+      const [buttons, axes] = pad;
+      const lastButtons = previous;
+      const pressed = (index) => lastButtons && buttons[index] && !lastButtons[index];
+      const command = !nativeController && [[2, 'address'], [4, 'previous-tab'], [5, 'next-tab'], [3, 'bookmarks'], [8, 'tabs'], [9, 'address'], [11, 'new-tab']]
+        .find(([index]) => pressed(index));
+      previous = buttons;
+      if (command) {
+        action(command[1], true);
+        return;
+      }
+
+      if (chrome) {
+        const input = {
+          accept: !!pressed(0), cancel: !!pressed(1), left: !!pressed(14), right: !!pressed(15),
+          up: !!pressed(12), down: !!pressed(13),
+        };
+        if (Object.values(input).some(Boolean)) {
+          for (const callback of padCallbacks) callback(input);
+        }
+        return;
+      }
+
+      const dx = stick(axes[0] || 0) + Number(buttons[15]) - Number(buttons[14]);
+      const dy = stick(axes[1] || 0) + Number(buttons[13]) - Number(buttons[12]);
+      const scroll = stick(axes[3] || 0);
+      const clamp = (value, limit) => Math.max(0, Math.min(limit - 1, value));
+      x = clamp((x ?? innerWidth / 2) + dx * step * 0.95, innerWidth);
+      y = clamp((y ?? innerHeight / 2) + dy * step * 0.95, innerHeight);
+      if (dx || dy || pressed(0)) {
+        showCursor();
+        pointer('move');
+      }
+      if (pressed(0)) pointer('click');
+      if (scroll) pointer('scroll', -scroll * step * 1.7);
+      if (pressed(1)) action('toolbar');
+    }
+
+    requestAnimationFrame(poll);
+  }, { once: true });
+}

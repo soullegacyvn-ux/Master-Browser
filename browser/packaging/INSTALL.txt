@@ -1,0 +1,11 @@
+Master Browser for x86-64 Linux
+Master Collection by Vincent
+
+In Gaming Mode, install Master Browser.zip using Decky → Settings → Developer
+→ Install Plugin from ZIP File. The plugin includes the browser and creates its
+Steam shortcut. First-time setup downloads Electron and verifies its SHA-256.
+For upgrades from Deck Browser, remove its Decky entry after installation.
+
+For standalone installation, run ./install.sh from the extracted archive as
+your normal desktop user. Update Decky installations through the same source
+you used for installation, then quit and reopen the browser.

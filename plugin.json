@@ -1,0 +1,15 @@
+{
+  "name": "Master Browser",
+  "author": "Master Collection by Vincent",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": [
+      "browser",
+      "controller",
+      "keyboard"
+    ],
+    "description": "Launch Master Browser from the Steam menu and manage browser settings and updates in Decky.",
+    "image": "https://raw.githubusercontent.com/soullegacyvn-ux/Master-Browser/main/browser/assets/steam-header.png"
+  }
+}

@@ -96,6 +96,13 @@ def gamescope_session():
     return None, None
 
 
+def has_gaming_focus(window_id):
+    if type(window_id) is not int or window_id <= 0:
+        return False
+    root, _ = gamescope_session()
+    return bool(root and x_properties(root, "GAMESCOPE_FOCUSED_WINDOW").get("GAMESCOPE_FOCUSED_WINDOW") == window_id)
+
+
 async def launch_browser():
     if os.geteuid() == 0:
         raise PermissionError("Launch Master Browser as the desktop user.")
@@ -235,7 +242,11 @@ class Plugin:
             menu_path.unlink(missing_ok=True)
             timestamp = menu.get("time")
             if type(timestamp) is int and 0 <= time.time() * 1000 - timestamp < 1500:
-                return {"menu": True}
+                if menu.get("action") == "install-keyboard":
+                    if await asyncio.to_thread(has_gaming_focus, menu.get("windowId")):
+                        return {"installKeyboard": True}
+                elif "action" not in menu:
+                    return {"menu": True}
         request = read_runtime_request(directory / "request.json")
         if request is None:
             return None
@@ -255,11 +266,7 @@ class Plugin:
         if (type(timestamp) is int and 0 <= now - timestamp < 1100 and isinstance(bounds, list)
                 and len(bounds) == 4 and all(type(value) is int and -32768 <= value <= 32768
                                             for value in bounds)
-                and bounds[2] > 0 and bounds[3] > 0 and type(window_id) is int and window_id > 0):
-            def has_focus():
-                root, _ = gamescope_session()
-                return root and x_properties(root, "GAMESCOPE_FOCUSED_WINDOW").get("GAMESCOPE_FOCUSED_WINDOW") == window_id
-
-            if await asyncio.to_thread(has_focus):
+                and bounds[2] > 0 and bounds[3] > 0):
+            if await asyncio.to_thread(has_gaming_focus, window_id):
                 return {"id": request_id, "bounds": bounds, "multiline": request.get("multiline") is True}
         return None

@@ -31,7 +31,8 @@ const translations = {
     'site-data-cleared': 'Website data cleared.', 'site-data-error': 'Could not clear website data.',
     theme: 'Theme', darkTheme: 'Dark', lightTheme: 'Light', returnToSteam: 'Return to Steam',
     openSteamMenu: 'Steam menu', quitBrowser: 'Quit browser',
-    downloadKeyboard: 'Download Master Keyboard', findingRelease: 'Preparing download…',
+    downloadKeyboard: 'Download Master Keyboard', installKeyboard: 'Install Master Keyboard', findingRelease: 'Preparing download…',
+    'keyboard-install-error': 'Could not open the Master Keyboard installer in Decky.',
     'keyboard-download-error': 'Could not find the latest Master Keyboard release.',
     videoButton: 'Show download button on videos', downloadFromPage: 'Download video on this page',
     navigation: 'Navigation', back: 'Back', forward: 'Forward', reload: 'Reload',
@@ -73,7 +74,8 @@ const translations = {
     'site-data-cleared': 'Đã xóa dữ liệu website.', 'site-data-error': 'Không thể xóa dữ liệu website.',
     theme: 'Chế độ màu', darkTheme: 'Tối', lightTheme: 'Sáng', returnToSteam: 'Quay lại Steam',
     openSteamMenu: 'Mở menu Steam', quitBrowser: 'Thoát trình duyệt',
-    downloadKeyboard: 'Tải Master Keyboard', findingRelease: 'Đang chuẩn bị tải…',
+    downloadKeyboard: 'Tải Master Keyboard', installKeyboard: 'Cài Master Keyboard', findingRelease: 'Đang chuẩn bị tải…',
+    'keyboard-install-error': 'Không mở được trình cài Master Keyboard trong Decky.',
     'keyboard-download-error': 'Không tìm được bản phát hành Master Keyboard mới nhất.',
     videoButton: 'Hiện nút tải trên video', downloadFromPage: 'Tải video trên trang này',
     navigation: 'Điều hướng', back: 'Quay lại', forward: 'Đi tới', reload: 'Tải lại',
@@ -150,7 +152,8 @@ function updateStatus() {
   count.textContent = downloadCount;
   keyboardDownload.hidden = !currentState?.showKeyboardDownload;
   keyboardDownload.disabled = !!currentState?.keyboardDownloadPending;
-  keyboardDownload.textContent = keyboardDownload.disabled ? copy.findingRelease : copy.downloadKeyboard;
+  keyboardDownload.textContent = currentState?.installKeyboardInDecky ? copy.installKeyboard
+    : keyboardDownload.disabled ? copy.findingRelease : copy.downloadKeyboard;
   document.querySelector('#open-downloads').setAttribute('aria-label',
     downloadCount ? copy.activeDownloads.replace('{count}', downloadCount) : copy.downloads);
 }

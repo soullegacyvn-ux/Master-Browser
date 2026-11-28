@@ -33,6 +33,7 @@ function createSteamKeyboard(windowId) {
 
   return {
     requestSteamMenu: () => writeRequest(menuPath, { time: Date.now() }),
+    requestMasterKeyboardInstall: () => writeRequest(menuPath, { action: 'install-keyboard', time: Date.now(), windowId }),
     request(bounds, multiline) {
       if (this.state()) return true;
       const request = { id: randomUUID(), time: Date.now(), windowId, bounds, multiline };

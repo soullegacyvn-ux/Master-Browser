@@ -1,6 +1,7 @@
 import { callable, definePlugin, toaster, useQuickAccessVisible } from '@decky/api';
 import { ButtonItem, DropdownItem, getReactRoot, Navigation, PanelSection, PanelSectionRow, staticClasses, ToggleField } from '@decky/ui';
 import { cloneElement, isValidElement, useEffect, useState, type ReactElement, type ReactNode } from 'react';
+import { requestCompanionInstall } from './install-companion';
 
 const NAME = 'Master Browser';
 const MENU_KEY = 'deck-browser-launch';
@@ -14,7 +15,8 @@ type KeyboardRequest = {
   multiline: boolean;
 };
 type ChildProps = { children?: ReactNode; route?: string };
-const syncKeyboard = callable<[string, boolean], KeyboardRequest | { menu: true } | null>('keyboard_sync');
+type RunningMenuItemProps = { app?: { app_type?: number; display_name?: string } };
+const syncKeyboard = callable<[string, boolean], KeyboardRequest | { menu: true } | { installKeyboard: true } | null>('keyboard_sync');
 const launchBrowser = callable<[], 'opened' | 'missing' | 'no-session' | 'failed'>('open_browser');
 type Shortcut = { launcher: string; directory: string; version: string; icon: string };
 const getShortcut = callable<[], Shortcut | null>('steam_shortcut');
@@ -27,9 +29,25 @@ function steamMainWindow() {
   return steam.SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance;
 }
 
-function openGitHubRelease(project: 'Master-Keyboard' | 'Master-Browser') {
+function openBrowserReleases() {
   Navigation.CloseSideMenus();
-  Navigation.NavigateToExternalWeb(`https://github.com/soullegacyvn-ux/${project}/releases/latest`);
+  Navigation.NavigateToExternalWeb('https://github.com/soullegacyvn-ux/Master-Browser/releases/latest');
+}
+
+async function installMasterKeyboard() {
+  try {
+    const result = await requestCompanionInstall({
+      name: 'Master Keyboard',
+      version: '1.2.14',
+      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.14/Master-Keyboard-1.2.14.zip',
+      checksum: 'cdafe32b22b49d8896be02f10a599d81727b51347d485d7691d65f215cc3bf22',
+    });
+    if (result === 'already-installed') toaster.toast({ title: NAME, body: 'Master Keyboard is already installed.' });
+    if (result === 'installed') toaster.toast({ title: NAME, body: 'Master Keyboard installed.' });
+  } catch (error) {
+    console.debug('[Master Browser] Companion install:', error);
+    toaster.toast({ title: NAME, body: 'Could not start the Master Keyboard install in Decky.' });
+  }
 }
 
 function installedShortcut() {
@@ -174,6 +192,16 @@ function patchSteamMenu() {
       location={nativeProps.location} featureForParentalControl={nativeProps.featureForParentalControl}
       routeForParentalControl={nativeProps.routeForParentalControl} active={false} />;
 
+  function DeckBrowserRunningMenuItem({ renderItem, itemProps }: {
+    renderItem: (props: RunningMenuItemProps) => ReactNode;
+    itemProps: RunningMenuItemProps;
+  }): ReactNode {
+    const item = renderItem(itemProps);
+    return isValidElement<{ icon?: ReactNode }>(item) && item.type === SteamMenuItem
+      ? cloneElement(item, { icon: <BrowserIcon /> })
+      : item;
+  }
+
   function DeckBrowserMenuOwner(props: object): ReactNode {
     return changeChildren(renderOwner(props), (children) => {
       const index = children.findIndex((child) =>
@@ -188,9 +216,20 @@ function patchSteamMenu() {
       if (!wrapped) {
         wrapped = function DeckBrowserMenuList(listProps: object) {
           return changeChildren(renderList(listProps), (items) => {
-            if (items.some((item) => isValidElement(item) && item.key === MENU_KEY)) return items;
             const i = items.findIndex((item) => isValidElement<ChildProps>(item) && item.props.route === '/library');
-            return i < 0 ? items : [...items.slice(0, i + 1), entry, ...items.slice(i + 1)];
+            if (i < 0) return items;
+            const withBrowserIcon = items.map((item) => {
+              if (!isValidElement<RunningMenuItemProps>(item) || typeof item.type !== 'function') return item;
+              const app = item.props.app;
+              if (app?.app_type !== NON_STEAM || app.display_name !== NAME || item.type.prototype?.isReactComponent) {
+                return item;
+              }
+              const renderItem = item.type as (props: RunningMenuItemProps) => ReactNode;
+              return <DeckBrowserRunningMenuItem key={item.key} renderItem={renderItem} itemProps={item.props} />;
+            });
+            if (withBrowserIcon.some((item) => isValidElement(item) && item.key === MENU_KEY)) return withBrowserIcon;
+            withBrowserIcon.splice(i + 1, 0, entry);
+            return withBrowserIcon;
           });
         };
         wrappedLists.set(renderList, wrapped);
@@ -233,6 +272,11 @@ function bridgeKeyboard() {
       if (opening && !keyboardOpen) return;
       const request = await syncKeyboard(requestId, keyboardOpen);
       if (!active || !request) return;
+      if ('installKeyboard' in request) {
+        dismissSteamKeyboard(main);
+        await installMasterKeyboard();
+        return;
+      }
       if ('menu' in request) {
         dismissSteamKeyboard(main);
         main.MenuStore?.OpenSideMenu?.(1);
@@ -334,12 +378,12 @@ function Content() {
         </>}
         {settingsError && <PanelSectionRow><div role="status">{settingsError}</div></PanelSectionRow>}
       </PanelSection>
-      <PanelSection title="GitHub">
+      <PanelSection title="Master Collection">
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => openGitHubRelease('Master-Keyboard')}>Download Master Keyboard</ButtonItem>
+          <ButtonItem layout="below" onClick={() => void installMasterKeyboard()}>Install Master Keyboard</ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => openGitHubRelease('Master-Browser')}>Master Browser releases</ButtonItem>
+          <ButtonItem layout="below" onClick={openBrowserReleases}>Master Browser releases</ButtonItem>
         </PanelSectionRow>
       </PanelSection>
     </>

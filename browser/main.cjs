@@ -243,7 +243,8 @@ function createWindow() {
       canClearSite: !!webURL(page.getURL()),
       clearingSite,
       keyboardDownloadPending: keyboardDownloadPending || keyboardTransfers.some((entry) => !entry.terminal),
-      showKeyboardDownload: !active.privacy && !savedKeyboard && canOfferKeyboard(),
+      showKeyboardDownload: !active.privacy && (canInstallKeyboardInDecky() || !savedKeyboard) && canOfferKeyboard(),
+      installKeyboardInDecky: canInstallKeyboardInDecky(),
       adblockAvailable: (active.privacy?.adblock || adblock).available,
       blockedPopups: active.blockedPopups,
       videoButton: preferences.read().videoButton,
@@ -506,12 +507,20 @@ function createWindow() {
   }
 
   function canOfferKeyboard() {
-    return !fs.existsSync(keyboardPlugin) && !fs.existsSync(preferences.read().keyboardArchive);
+    return !fs.existsSync(keyboardPlugin) && (canInstallKeyboardInDecky() || !fs.existsSync(preferences.read().keyboardArchive));
+  }
+
+  function canInstallKeyboardInDecky() {
+    return Boolean(steamKeyboard && (steamShortcut || deckyLaunch?.wasOpened()));
   }
 
   async function downloadMasterKeyboard() {
-    if (keyboardDownloadPending || active.privacy || !canOfferKeyboard() ||
-        downloads.list().some((entry) => isKeyboardTransfer(entry) && !entry.terminal)) return;
+    if (keyboardDownloadPending || active.privacy || !canOfferKeyboard()) return;
+    if (canInstallKeyboardInDecky()) {
+      if (!steamKeyboard.requestMasterKeyboardInstall()) chrome.send('browser-notice', 'keyboard-install-error');
+      return;
+    }
+    if (downloads.list().some((entry) => isKeyboardTransfer(entry) && !entry.terminal)) return;
     keyboardDownloadPending = true;
     update();
     let failed = false;

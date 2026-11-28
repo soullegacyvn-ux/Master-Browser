@@ -63,7 +63,7 @@ Select **Steam menu** on the browser toolbar to choose a running game while the 
 
 In Gaming Mode, selecting a text field opens the Steam keyboard through the Decky plugin. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
 
-Choose **Download Master Keyboard** on the new tab page. Master Browser checks the project's latest stable GitHub release and saves its ZIP through Downloads. The button is hidden once the ZIP is saved or Master Keyboard is installed in Decky.
+In Gaming Mode, choose **Install Master Keyboard** on the new tab page or in Master Browser's Decky panel to open Decky's installer. On the desktop, **Download Master Keyboard** saves the stable release ZIP through Downloads.
 
 The Linux x86-64 installer archive also includes a standalone browser installer. See `INSTALL.txt` in the archive. Update the Decky plugin through the same channel you used to install it. Quit and reopen the browser to use the installed version.
 

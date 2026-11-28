@@ -1,6 +1,6 @@
 {
   "name": "deck-browser-decky",
-  "version": "0.1.14",
+  "version": "0.1.16",
   "description": "Decky Loader integration for Master Browser",
   "type": "module",
   "license": "MIT",
@@ -19,6 +19,11 @@
   "overrides": {
     "@rollup/plugin-commonjs": "29.0.3"
   },
-  "packageManager": "pnpm@12.24.0",
+  "pnpm": {
+    "overrides": {
+      "@rollup/plugin-commonjs": "29.0.3"
+    }
+  },
+  "packageManager": "pnpm@9.4.0",
   "author": "Master Collection by Vincent"
 }

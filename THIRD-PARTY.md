@@ -4,4 +4,4 @@ The plugin uses [Decky Loader API 1.1.3](https://www.npmjs.com/package/@decky/ap
 
 The browser installs a pinned [Electron runtime](https://github.com/electron/electron/releases/tag/v45.5.0) from its upstream release after verifying SHA-256. The packaged JavaScript dependencies retain their own licenses. The [filter-list notice](browser/filter-lists/NOTICE.md) includes source, attribution, and license details for EasyList and EasyPrivacy.
 
-Master Collection by Vincent. The Master Browser brand mark was generated with ImageGen and formatted for the Steam Library and app icon.
+The Master Browser brand mark and Steam artwork are credited to Master Collection by Vincent.

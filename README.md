@@ -44,7 +44,9 @@ Open **Downloads** on the toolbar or press `Ctrl+J`. Normal website downloads ap
 
 Select **Download video** in the lower-right corner of the player. You can hide this button in **Settings → Video** or use **Downloads → Download video on this page**. The playing direct video or the only matching file downloads immediately. If several files are found and there is no clear match, choose one from the list. Regular MP4 and WebM videos can also be detected when the page adds a player after loading.
 
-For a supported YouTube video page, **Download video** starts an ordinary single-video yt-dlp download and shows it in Downloads. Use it for videos you have permission to save. The integration needs yt-dlp on PATH or in `DECK_BROWSER_YTDLP`, a supported Node.js runtime for YouTube extraction (set `DECK_BROWSER_NODE` if it is outside PATH), and FFmpeg for merging separate audio and video tracks. Browser cookies are not passed to the download helper. DRM, ongoing live video, and videos requiring verification or sign-in can be unavailable.
+For a supported YouTube page, **Download video** starts a single-video download. If yt-dlp is missing, Master Browser downloads the pinned upstream helper, verifies its SHA-256, and caches it for later browser updates. The helper uses Python 3 and the browser's Node.js runtime. An installed FFmpeg enables downloads that need separate audio and video tracks merged. Use it for videos you have permission to save. Videos with DRM or requiring verification or sign-in may be unavailable.
+
+On a supported Drive file page, select **Download file** in the browser toolbar or paste the link into **Downloads**. Drive can still ask for permission or confirmation before sending the file.
 
 Master Browser also clicks the YouTube player’s existing **Skip** button when it is visible and enabled.
 
@@ -95,4 +97,4 @@ The installable ZIP must contain a top-level `Master Browser/` directory with `p
 
 Master Browser uses the MPL-2.0 [Ghostery adblocker library](https://github.com/ghostery/adblocker). The EasyList and EasyPrivacy snapshots retain their own license and attribution in [filter-lists/NOTICE.md](browser/filter-lists/NOTICE.md).
 
-The optional YouTube helper is [yt-dlp](https://github.com/yt-dlp/yt-dlp), installed separately from the source archive.
+The YouTube download helper is [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23). It is fetched when needed and kept outside the browser application folder.

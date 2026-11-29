@@ -48,6 +48,10 @@ const translations = {
     tabHint: 'Use LB and RB to switch tabs.', preferencesError: 'Could not save your changes.',
     'video-starting': 'Getting the video…', 'video-error': 'Could not download this video',
     'video-access': 'YouTube is asking for verification or sign-in',
+    'video-setup-error': 'Could not start the YouTube downloader. Check your connection and retry.',
+    'video-unavailable': 'No supported download is available for this video',
+    'video-source-changed': 'The video source changed. Play the video and try Download video again.',
+    downloadDriveFile: 'Download file',
     videos: 'Videos on this page',
     adblockOn: 'Ads and pop-ups are blocked automatically.',
     on: 'On', off: 'Off', popupCount: 'Pop-ups blocked on this page: {count}',
@@ -56,7 +60,7 @@ const translations = {
     systemFolder: 'System picker',
     lookingForVideos: 'Looking for video files…', noVideos: 'No downloadable video found. Play the video and try again.',
     downloads: 'Downloads', activeDownloads: 'Downloads ({count} active)', 'download-folder': 'Choose folder', downloadLink: 'Download link',
-    downloadURL: 'File URL', addDownload: 'Download', saveTo: 'Save to', noDownloads: 'No downloads yet.',
+    downloadURL: 'File URL', addDownload: 'Download link', saveTo: 'Save to', noDownloads: 'No downloads yet.',
     selectFolder: 'Use this folder', parentFolder: 'Up one level', homeFolder: 'Home folder',
     defaultFolder: 'Downloads folder', folderUnavailable: 'This folder is unavailable.',
     pause: 'Pause', resumeDownload: 'Resume', cancel: 'Cancel', retry: 'Retry',
@@ -91,6 +95,10 @@ const translations = {
     tabHint: 'Dùng LB và RB để chuyển tab.', preferencesError: 'Không thể lưu thay đổi.',
     'video-starting': 'Đang nhận video…', 'video-error': 'Không tải được video này',
     'video-access': 'YouTube yêu cầu xác minh hoặc đăng nhập',
+    'video-setup-error': 'Không khởi động được trình tải YouTube. Kiểm tra kết nối rồi thử lại.',
+    'video-unavailable': 'Video này không có bản tải xuống được hỗ trợ',
+    'video-source-changed': 'Nguồn video đã thay đổi. Hãy phát video rồi bấm Tải video lại.',
+    downloadDriveFile: 'Tải tệp',
     videos: 'Video trên trang',
     adblockOn: 'Quảng cáo và pop-up được chặn tự động.',
     on: 'Bật', off: 'Tắt', popupCount: 'Số pop-up đã chặn trên trang: {count}',
@@ -99,7 +107,7 @@ const translations = {
     systemFolder: 'Chọn bằng hệ thống',
     lookingForVideos: 'Đang tìm tệp video…', noVideos: 'Chưa thấy video tải được. Hãy bật phát video rồi thử lại.',
     downloads: 'Tải xuống', activeDownloads: 'Tải xuống ({count} đang tải)', 'download-folder': 'Chọn thư mục', downloadLink: 'Link tải',
-    downloadURL: 'Địa chỉ tệp', addDownload: 'Tải', saveTo: 'Lưu vào', noDownloads: 'Chưa có lượt tải.',
+    downloadURL: 'Địa chỉ tệp', addDownload: 'Tải từ liên kết', saveTo: 'Lưu vào', noDownloads: 'Chưa có lượt tải.',
     selectFolder: 'Dùng thư mục này', parentFolder: 'Lên một cấp', homeFolder: 'Thư mục cá nhân',
     defaultFolder: 'Thư mục tải xuống', folderUnavailable: 'Không truy cập được thư mục này.',
     pause: 'Tạm dừng', resumeDownload: 'Tiếp tục', cancel: 'Hủy', retry: 'Thử lại',
@@ -156,6 +164,7 @@ function updateStatus() {
     : keyboardDownload.disabled ? copy.findingRelease : copy.downloadKeyboard;
   document.querySelector('#open-downloads').setAttribute('aria-label',
     downloadCount ? copy.activeDownloads.replace('{count}', downloadCount) : copy.downloads);
+  document.querySelector('#download-current').hidden = !currentState?.canDownloadDriveFile || !currentState.visible;
 }
 
 function setLanguage(locale) {

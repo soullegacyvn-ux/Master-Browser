@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { webURL } = require('./address.cjs');
 const { youtubeVideoURL } = require('./youtube-video.cjs');
 const { createParallelDownload, minimumSize, strongValidator, validCheckpoint, ChangedDownload } = require('./parallel-download.cjs');
+const videoFailures = new Set(['video-error', 'video-access', 'video-setup-error', 'video-unavailable']);
 
 function createDownloads(session, { directory, defaultFolder, update, onStart, youtube }) {
   const file = directory && path.join(directory, 'downloads.json');
@@ -15,7 +16,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
   for (const entry of Array.isArray(stored?.entries) ? stored.entries.slice(0, 100) : []) {
     if (typeof entry?.id !== 'string' || typeof entry.name !== 'string' ||
         typeof entry.file !== 'string' || !path.isAbsolute(entry.file)) continue;
-    entries.set(entry.id, { ...entry, state: ['completed', 'cancelled', 'video-error', 'video-access', 'folder-error'].includes(entry.state)
+    entries.set(entry.id, { ...entry, state: videoFailures.has(entry.state) || ['completed', 'cancelled', 'folder-error'].includes(entry.state)
       ? entry.state : 'interrupted', terminal: true, canResume: false, url: webURL(entry.url) });
   }
   let updateTimer;
@@ -430,17 +431,13 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       changed(true);
     }
 
-    if (!youtube?.available) {
-      finish('video-error');
-      return;
-    }
     try {
       fs.mkdirSync(folder, { recursive: true });
       const location = stagePath(entry.file, entry.id);
       fs.mkdirSync(location, { mode: 0o700 });
       stage = location;
       entry.staged = true;
-      child = youtube.start(canonical, stage, (received, total) => {
+      child = youtube?.start(canonical, stage, (received, total) => {
         if (closed || entry.terminal || !Number.isFinite(received)) return;
         entry.state = 'progressing';
         entry.received = Math.max(0, received);
@@ -477,7 +474,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       entry.received = size;
       finish('completed');
     }).catch((error) => {
-      if (!entry.terminal && !closed) finish(error.message === 'video-access' ? 'video-access' : 'video-error');
+      if (!entry.terminal && !closed) finish(videoFailures.has(error.message) ? error.message : 'video-error');
     }).finally(() => {
       clearStage(entry);
       delete entry.staged;

@@ -196,6 +196,13 @@ if (process.isMainFrame) {
       let url;
       try { url = new URL(link.href); } catch { return; }
       if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
+      if (event.button === 0 && !event.ctrlKey && !event.metaKey && link.target.toLowerCase() === '_blank' &&
+          location.protocol === 'https:' && ['drive.google.com', 'docs.google.com'].includes(location.hostname) &&
+          url.protocol === 'https:' && !url.port &&
+          ((url.hostname === 'drive.usercontent.google.com' && url.pathname === '/download') ||
+           (url.hostname === 'drive.google.com' && url.pathname === '/uc' && url.searchParams.get('export') === 'download'))) {
+        return;
+      }
       if (event.button === 0 && !event.ctrlKey && !event.metaKey && directFile.test(url.pathname)) {
         event.preventDefault();
         ipcRenderer.send('user-link', url.href, 'download');
@@ -209,27 +216,56 @@ if (process.isMainFrame) {
     window.addEventListener('auxclick', activateLink);
 
     if (location.protocol === 'https:' &&
-        ['www.youtube.com', 'youtube.com', 'm.youtube.com', 'www.youtube-nocookie.com'].includes(location.hostname)) {
+        ['www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com',
+          'www.youtube-nocookie.com', 'youtube-nocookie.com'].includes(location.hostname)) {
       let timer;
-      const selector = '.html5-video-player.ad-showing :is(.ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-skip-ad-button)';
+      let frame;
+      let player;
+      let lastButton;
+      let lastClick = -Infinity;
+      const playerSelector = '.html5-video-player, #movie_player, ytm-player';
+      const selector = '.ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-skip-ad-button, ' +
+        '.ytp-ad-skip-button-slot button, button.ytm-ad-skip-button, ytm-skip-ad-button-renderer button';
       function skipAvailableAd() {
+        frame = undefined;
         if (document.visibilityState !== 'visible') return;
-        for (const button of document.querySelectorAll(selector)) {
-          if (button instanceof HTMLElement && !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
+        for (const control of document.querySelectorAll(selector)) {
+          const button = control.closest('button, [role="button"]') || control.querySelector('button, [role="button"]');
+          if (button instanceof HTMLElement && button.closest(playerSelector) &&
+              !button.matches(':disabled, [aria-disabled="true"]') &&
               button.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
               button.getBoundingClientRect().width > 0 && button.getBoundingClientRect().height > 0) {
+            if (button === lastButton && performance.now() - lastClick < 1250) return;
+            lastButton = button;
+            lastClick = performance.now();
             button.click();
             break;
           }
         }
       }
+      const observer = new MutationObserver(() => {
+        if (frame === undefined) frame = requestAnimationFrame(skipAvailableAd);
+      });
+      function syncPlayer() {
+        const next = document.querySelector(playerSelector);
+        if (next !== player) {
+          observer.disconnect();
+          player = next;
+          if (player) observer.observe(player, { subtree: true, childList: true, attributes: true,
+            attributeFilter: ['class', 'disabled', 'aria-disabled', 'hidden', 'style'] });
+        }
+        if (frame === undefined) frame = requestAnimationFrame(skipAvailableAd);
+      }
       ipcRenderer.on('youtube-ad-skip', (_event, enabled) => {
         if (!enabled) {
           clearInterval(timer);
+          if (frame !== undefined) cancelAnimationFrame(frame);
+          observer.disconnect();
+          frame = player = lastButton = undefined;
           timer = undefined;
         } else if (!timer) {
-          skipAvailableAd();
-          timer = setInterval(skipAvailableAd, 750);
+          syncPlayer();
+          timer = setInterval(syncPlayer, 750);
         }
       });
     }

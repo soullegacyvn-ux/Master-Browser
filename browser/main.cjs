@@ -10,7 +10,7 @@ const { createInterface } = require('node:readline');
 const { createSteamKeyboard } = require('./steam-keyboard.cjs');
 const { webURL, resolveAddress, searchEngines } = require('./address.cjs');
 const { loadPreferences } = require('./preferences.cjs');
-const { createAdblock, hostname } = require('./adblock.cjs');
+const { createAdblock } = require('./adblock.cjs');
 const { createTabSession } = require('./tab-session.cjs');
 const { enableGamescopeTouch, gamescopeRoot } = require('./gamescope-touch.cjs');
 const { createGamescopeLaunch } = require('./gamescope-launch.cjs');
@@ -34,13 +34,29 @@ function isKeyboardTransfer(entry) {
       (entry.url?.startsWith(keyboardReleaseRoot) || entry.url?.startsWith(keyboardAssetRoot)));
 }
 
-function isDriveDownload(opener, target) {
-  const site = hostname(opener);
-  if (site !== 'drive.google.com' && site !== 'docs.google.com') return false;
-  const url = new URL(target);
-  if (url.protocol !== 'https:') return false;
+function isDriveDownload(target) {
+  const address = webURL(target);
+  if (!address) return false;
+  const url = new URL(address);
+  if (url.protocol !== 'https:' || url.port) return false;
   return (url.hostname === 'drive.usercontent.google.com' && url.pathname === '/download') ||
     (url.hostname === 'drive.google.com' && url.pathname === '/uc' && url.searchParams.get('export') === 'download');
+}
+
+function driveShareDownload(address) {
+  const url = new URL(address);
+  if (url.protocol !== 'https:' || url.hostname !== 'drive.google.com' || url.port) return null;
+  const id = /^\/file\/d\/([\w-]+)(?:\/|$)/.exec(url.pathname)?.[1] ||
+    (url.pathname === '/open' ? url.searchParams.get('id') : null);
+  if (!id || !/^[\w-]{1,200}$/.test(id)) return null;
+  const download = new URL('https://drive.usercontent.google.com/download');
+  download.searchParams.set('id', id);
+  download.searchParams.set('export', 'download');
+  for (const key of ['resourcekey', 'authuser']) {
+    const value = url.searchParams.get(key);
+    if (value) download.searchParams.set(key, value);
+  }
+  return download.href;
 }
 
 function createWindow() {
@@ -96,14 +112,26 @@ function createWindow() {
   let clearingSite = false;
   let keyboardDownloadPending = false;
   const downloadFolder = app.getPath('downloads');
-  const youtube = createYouTubeDownloader();
+  const youtube = createYouTubeDownloader({
+    directory: path.join(app.getPath('userData'), 'tools'), fetch, electron: process.execPath,
+  });
   const downloads = createDownloads(browsing, {
-    directory: app.getPath('userData'), defaultFolder: downloadFolder, update, youtube,
-    onStart(contents, explicit) {
-      if (!explicit && contents && contents === active?.view.webContents && !panel) openDownloads();
-    },
+    directory: app.getPath('userData'), defaultFolder: downloadFolder, update, youtube, onStart: onDownloadStart,
   });
   const downloadsFor = (tab = active) => tab?.privacy?.downloads || downloads;
+  function onDownloadStart(contents, explicit) {
+    const tab = tabs.find((item) => item.view.webContents === contents);
+    if (tab?.driveOpener && tabs.includes(tab.driveOpener)) {
+      setImmediate(() => {
+        if (closing || !tabs.includes(tab)) return;
+        if (tab === active) {
+          if (tabs.includes(tab.driveOpener)) activate(tab.driveOpener);
+          openDownloads();
+        }
+        if (tab !== active) closeTab(tab);
+      });
+    } else if (!explicit && tab && tab === active && !panel) openDownloads();
+  }
   function createPrivateSession() {
     const browser = session.fromPartition('deck-browser-private-' + randomUUID(), { cache: false });
     configurePagePermissions(browser);
@@ -116,10 +144,7 @@ function createWindow() {
         },
       }),
       downloads: createDownloads(browser, {
-        defaultFolder: downloads.folder(), update, youtube,
-        onStart(contents, explicit) {
-          if (!explicit && contents === active?.view.webContents && !panel) openDownloads();
-        },
+        defaultFolder: downloads.folder(), update, youtube, onStart: onDownloadStart,
       }),
     };
   }
@@ -196,9 +221,9 @@ function createWindow() {
   function saveTabs() {
     clearTimeout(saveTabsTimer);
     saveTabsTimer = undefined;
-    const normalTabs = tabs.filter((tab) => !tab.privacy);
+    const normalTabs = tabs.filter((tab) => !tab.privacy && !tab.driveOpener);
     tabSession.save({
-      index: Math.max(0, normalTabs.indexOf(active?.privacy ? lastNormalTab : active)),
+      index: Math.max(0, normalTabs.indexOf(active?.privacy ? lastNormalTab : active?.driveOpener || active)),
       tabs: normalTabs.map((tab) => ({
         url: tab.rememberedURL || null, title: tab.rememberedTitle || '', showPage: tab.showPage,
       })),
@@ -225,6 +250,7 @@ function createWindow() {
     }
     chrome.send('browser-state', {
       url,
+      canDownloadDriveFile: !!url && (isDriveDownload(url) || !!driveShareDownload(url)),
       title: page.getTitle() || active.rememberedTitle || '',
       back: page.navigationHistory.canGoBack(),
       forward: page.navigationHistory.canGoForward(),
@@ -324,7 +350,7 @@ function createWindow() {
       syncPageControls(active);
     }
     active = tab;
-    if (!tab.privacy) lastNormalTab = tab;
+    if (!tab.privacy && !tab.driveOpener) lastNormalTab = tab;
     if (!keepPanel) panel = null;
     broadcastInput(tab.view.webContents);
     showActive();
@@ -497,13 +523,17 @@ function createWindow() {
     chrome.send('focus-panel');
   }
 
-  function startDownload(page, value) {
+  function startDownload(page, value, pasted = false) {
     const url = typeof value === 'string' ? webURL(value.trim()) : null;
     if (!url) {
       chrome.send('address-error');
       return;
     }
-    downloadsFor().start(page, url);
+    const drive = pasted && (isDriveDownload(url) ? url : driveShareDownload(url));
+    const youtube = pasted && youtubeVideoURL(url);
+    if (drive) createTab(drive, true, false, null, active.privacy, { opener: active });
+    else if (youtube) downloadsFor().startVideo(youtube);
+    else downloadsFor().start(page, url);
   }
 
   function canOfferKeyboard() {
@@ -585,7 +615,11 @@ function createWindow() {
         const url = typeof value === 'string' ? resolveAddress(value, preferences.read().engine) : null;
         if (url) {
           panel = null;
-          navigate(active, url);
+          if (active.driveOpener) {
+            const transfer = active;
+            createTab(url, true, false, null, transfer.privacy);
+            closeTab(transfer);
+          } else navigate(active, url);
         } else if (typeof value === 'string' && value.trim()) chrome.send('address-error');
         break;
       }
@@ -620,7 +654,7 @@ function createWindow() {
         }
         break;
       case 'tabs': action('panel', 'tabs'); break;
-      case 'download-url': startDownload(page, value); break;
+      case 'download-url': startDownload(page, value, true); break;
       case 'download-master-keyboard': void downloadMasterKeyboard(); break;
       case 'clear-site': void clearSite(active, value); break;
       case 'new-private-tab':
@@ -633,11 +667,16 @@ function createWindow() {
         break;
       case 'download-paste': {
         const url = webURL(clipboard.readText().trim());
-        if (url) startDownload(page, url);
+        if (url) startDownload(page, url, true);
         else chrome.send('address-error');
         break;
       }
       case 'find-videos': void downloadVideo(page); break;
+      case 'download-current': {
+        const url = webURL(page.getURL()) || active.pendingURL;
+        if (url && (isDriveDownload(url) || driveShareDownload(url))) startDownload(page, url, true);
+        break;
+      }
       case 'download-video':
         if (panel === 'videos' && videoSearch?.tab === active.id && videoSearch.url === page.getURL() &&
             videoSearch.sources.some(({ url }) => url === value)) {
@@ -846,10 +885,14 @@ function createWindow() {
     refreshKeyboard();
   }
 
-  function createTab(url = null, foreground = true, keepPanel = false, restored = null, privacy = active?.privacy) {
-    const view = new WebContentsView({ webPreferences: { ...webPreferences, session: privacy?.browser || browsing } });
+  function createTab(url = null, foreground = true, keepPanel = false, restored = null, privacy = active?.privacy, drive) {
+    const view = new WebContentsView({
+      ...drive?.options,
+      webPreferences: { ...drive?.options?.webPreferences, ...webPreferences, session: privacy?.browser || browsing },
+    });
     const tab = {
-      id: ++nextId, view, privacy, showPage: restored?.showPage || false, failure: '', blockedPopups: 0,
+      id: ++nextId, view, privacy, showPage: !!drive || restored?.showPage || false, failure: '', blockedPopups: 0,
+      driveOpener: drive?.opener,
       pendingURL: restored?.url, rememberedURL: restored?.url, rememberedTitle: restored?.title,
     };
     const page = view.webContents;
@@ -880,25 +923,34 @@ function createWindow() {
     });
     for (const event of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
       page.on(event, (navigation, url) => {
-        if (!webURL(navigation.url ?? url)) navigation.preventDefault();
+        const target = navigation.url ?? url;
+        if (drive && navigation.isMainFrame !== false) {
+          if (target !== 'about:blank' && !isDriveDownload(target)) {
+            navigation.preventDefault();
+            tab.failure = 'Google Drive did not send the file. Check that you have permission to download it.';
+            if (tab === active) update();
+          }
+        } else if (!webURL(target)) navigation.preventDefault();
       });
     }
     page.setWindowOpenHandler(({ url }) => {
-      const target = webURL(url);
-      const opener = page.getURL() || tab.rememberedURL;
-      // Drive may deliver an authorized download through its own download-host window.
-      const driveDownload = target && isDriveDownload(opener, target) &&
-        Date.now() - (tab.lastGesture || 0) < 1500;
+      const opener = webURL(page.getURL());
+      const site = opener && new URL(opener);
+      const age = Date.now() - (tab.lastGesture || 0);
+      const driveDownload = !drive && site?.protocol === 'https:' && !site.port &&
+        (site.hostname === 'drive.google.com' || site.hostname === 'docs.google.com') &&
+        (url === 'about:blank' ? age < 1500 : age < 30_000 && isDriveDownload(url));
       if (!driveDownload) {
         tab.blockedPopups += 1;
         if (tab === active) update();
         return { action: 'deny' };
       }
       tab.lastGesture = 0;
-      setImmediate(() => {
-        if (!closing && tabs.includes(tab)) createTab(target, true, false, null, tab.privacy || null);
-      });
-      return { action: 'deny' };
+      return {
+        action: 'allow',
+        createWindow: (options) => createTab(null, tab === active, false, null, tab.privacy,
+          { opener: tab, options }).view.webContents,
+      };
     });
     page.on('did-start-loading', () => {
       if (textTarget === page) resetText();
@@ -979,7 +1031,10 @@ function createWindow() {
     if (closing || active !== tab || page.getURL() !== location ||
         !tab.view.getVisible() || !preferences.read().videoButton) return;
     const matched = sources.find((item) => item.url === url);
-    if (!matched) return;
+    if (!matched) {
+      chrome.send('browser-notice', 'video-source-changed');
+      return;
+    }
     openDownloads();
     if (matched.kind === 'youtube') downloadsFor(tab).startVideo(matched.url, matched.name);
     else startDownload(page, matched.url);

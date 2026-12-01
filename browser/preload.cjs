@@ -200,7 +200,8 @@ if (process.isMainFrame) {
           location.protocol === 'https:' && ['drive.google.com', 'docs.google.com'].includes(location.hostname) &&
           url.protocol === 'https:' && !url.port &&
           ((url.hostname === 'drive.usercontent.google.com' && url.pathname === '/download') ||
-           (url.hostname === 'drive.google.com' && url.pathname === '/uc' && url.searchParams.get('export') === 'download'))) {
+           (['drive.google.com', 'drive.usercontent.google.com'].includes(url.hostname) &&
+            url.pathname === '/uc' && url.searchParams.get('export') === 'download'))) {
         return;
       }
       if (event.button === 0 && !event.ctrlKey && !event.metaKey && directFile.test(url.pathname)) {

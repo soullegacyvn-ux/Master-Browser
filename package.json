@@ -1,9 +1,13 @@
 {
   "name": "deck-browser-decky",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "description": "Decky Loader integration for Master Browser",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/soullegacyvn-ux/Master-Browser"
+  },
   "scripts": {
     "build": "rollup -c && bash browser/packaging/build-browser-kit.sh browser assets/browser-kit"
   },

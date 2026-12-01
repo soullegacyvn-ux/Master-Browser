@@ -39,8 +39,9 @@ function isDriveDownload(target) {
   if (!address) return false;
   const url = new URL(address);
   if (url.protocol !== 'https:' || url.port) return false;
-  return (url.hostname === 'drive.usercontent.google.com' && url.pathname === '/download') ||
-    (url.hostname === 'drive.google.com' && url.pathname === '/uc' && url.searchParams.get('export') === 'download');
+  if (url.hostname !== 'drive.google.com' && url.hostname !== 'drive.usercontent.google.com') return false;
+  if (url.pathname === '/uc') return url.searchParams.get('export') === 'download';
+  return url.hostname === 'drive.usercontent.google.com' && url.pathname === '/download';
 }
 
 function driveShareDownload(address) {

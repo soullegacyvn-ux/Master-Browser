@@ -38,12 +38,11 @@ async function installMasterKeyboard() {
   try {
     const result = await requestCompanionInstall({
       name: 'Master Keyboard',
-      version: '1.2.14',
-      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.14/Master-Keyboard-1.2.14.zip',
-      checksum: 'cdafe32b22b49d8896be02f10a599d81727b51347d485d7691d65f215cc3bf22',
+      version: '1.2.15',
+      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.15/Master-Keyboard-1.2.15.zip',
+      checksum: '85f4e77bd994623f274c67717332063e47c7320507f676363cf5239f6f9c9a62',
     });
     if (result === 'already-installed') toaster.toast({ title: NAME, body: 'Master Keyboard is already installed.' });
-    if (result === 'installed') toaster.toast({ title: NAME, body: 'Master Keyboard installed.' });
   } catch (error) {
     console.debug('[Master Browser] Companion install:', error);
     toaster.toast({ title: NAME, body: 'Could not start the Master Keyboard install in Decky.' });

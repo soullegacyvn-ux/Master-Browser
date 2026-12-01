@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs>
+  <linearGradient id="background" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+    <stop stop-color="#1a1b1e"/><stop offset=".47" stop-color="#111214"/>
+    <stop offset="1" stop-color="#0d0e10"/>
+  </linearGradient>
+  <radialGradient id="ambient" cx=".68" cy=".42" r=".64">
+    <stop stop-color="#37393e" stop-opacity=".72"/><stop offset="1" stop-color="#101113" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="sphere" cx=".32" cy=".22" r=".83">
+    <stop stop-color="#55585e"/><stop offset=".38" stop-color="#34363a"/>
+    <stop offset=".72" stop-color="#202124"/><stop offset="1" stop-color="#121315"/>
+  </radialGradient>
+  <linearGradient id="globe-lines" x1="0" x2="1" y1="0" y2=".9">
+    <stop stop-color="#cbced6" stop-opacity=".73"/><stop offset=".6" stop-color="#7d8089" stop-opacity=".37"/>
+    <stop offset="1" stop-color="#4b4d53" stop-opacity=".24"/>
+  </linearGradient>
+  <linearGradient id="rim" x1="0" x2="1" y1="0" y2="1">
+    <stop stop-color="#d4d7db" stop-opacity=".82"/><stop offset=".42" stop-color="#91949a" stop-opacity=".45"/>
+    <stop offset="1" stop-color="#393b40" stop-opacity=".55"/>
+  </linearGradient>
+  <linearGradient id="icon-field" x1="0" x2="1" y1="0" y2="1">
+    <stop stop-color="#303237"/><stop offset="1" stop-color="#111214"/>
+  </linearGradient>
+  <clipPath id="circle"><circle r="100"/></clipPath>
+</defs>
+<g transform="translate(17.0 17.0) scale(2.22)"><circle cx="50" cy="50" r="43" fill="none" stroke="#f1f1f2" stroke-width="4"/><path d="M33 66V35L50 53L67 35V66" fill="none" stroke="#f1f1f2" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></g></svg>

@@ -38,9 +38,9 @@ async function installMasterKeyboard() {
   try {
     const result = await requestCompanionInstall({
       name: 'Master Keyboard',
-      version: '1.2.15',
-      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.15/Master-Keyboard-1.2.15.zip',
-      checksum: '85f4e77bd994623f274c67717332063e47c7320507f676363cf5239f6f9c9a62',
+      version: '1.2.16',
+      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.16/Master-Keyboard-1.2.16.zip',
+      checksum: '853a5c64ff3f954d54655345eaf164b4582abfa2631213bb98d7e69355720875',
     });
     if (result === 'already-installed') toaster.toast({ title: NAME, body: 'Master Keyboard is already installed.' });
   } catch (error) {

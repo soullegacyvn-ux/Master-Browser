@@ -1,6 +1,6 @@
 # Release audit
 
-Master Browser 0.2.28 with Decky plugin 0.1.19.
+Master Browser 0.2.29 with Decky plugin 0.1.20.
 
 - npm and pnpm reported zero known dependency vulnerabilities. A clean install with the frozen lockfile, type checking, and the build passed under pnpm 9.4.0, the version used by the official Decky store workflow.
 - Website renderers use Electron's sandbox and context isolation with Node integration disabled. Browser actions are checked against their sending renderer. The page permission handlers allow fullscreen only for the visible active tab.

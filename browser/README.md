@@ -45,7 +45,7 @@ Select **Download video** in the lower-right corner of the player. You can hide 
 
 For a supported YouTube page, **Download video** starts a single-video download. If yt-dlp is missing, Master Browser downloads the pinned upstream helper, verifies its SHA-256, and caches it for later browser updates. The helper uses Python 3 and the browser's Node.js runtime. An installed FFmpeg enables downloads that need separate audio and video tracks merged. Use it for videos you have permission to save. Videos with DRM or requiring verification or sign-in may be unavailable.
 
-On a supported Drive file page, select **Download file** in the browser toolbar or paste the link into **Downloads**. Drive can still ask for permission or confirmation before sending the file.
+On a supported Drive file page, select **Download file** in the browser toolbar or paste the link into **Downloads**. The browser shows when it is connecting. If Drive asks for confirmation, use **Open Google confirmation** in Downloads to return to the confirmation page. Downloads shows permission and connection errors with a retry action.
 
 Master Browser also clicks the YouTube player’s existing **Skip** button when it is visible and enabled.
 

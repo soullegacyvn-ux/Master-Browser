@@ -52,6 +52,15 @@ const translations = {
     'video-unavailable': 'No supported download is available for this video',
     'video-source-changed': 'The video source changed. Play the video and try Download video again.',
     downloadDriveFile: 'Download file',
+    driveFile: 'Google Drive file', driveConfirmInTab: 'Open Google confirmation',
+    'drive-connecting': 'Connecting to Google Drive…', 'drive-confirm': 'Confirm the download on Google Drive.',
+    'drive-access': 'Check your access to this file, then retry.',
+    'drive-unavailable': 'This file is unavailable. Check the Drive link.',
+    'drive-quota': 'Google Drive reached its download limit. Try again later.',
+    'drive-timeout': 'Google Drive took too long to respond. Retry the download.',
+    'drive-network': 'Could not reach Google Drive. Check your connection and retry.',
+    'drive-no-file': 'Google Drive returned no file. Check the link or sharing permissions.',
+    'drive-try-again': 'Use the Download button on this page to try again.',
     videos: 'Videos on this page',
     adblockOn: 'Ads and pop-ups are blocked automatically.',
     on: 'On', off: 'Off', popupCount: 'Pop-ups blocked on this page: {count}',
@@ -99,6 +108,15 @@ const translations = {
     'video-unavailable': 'Video này không có bản tải xuống được hỗ trợ',
     'video-source-changed': 'Nguồn video đã thay đổi. Hãy phát video rồi bấm Tải video lại.',
     downloadDriveFile: 'Tải tệp',
+    driveFile: 'Tệp Google Drive', driveConfirmInTab: 'Mở xác nhận trên Google',
+    'drive-connecting': 'Đang kết nối Google Drive…', 'drive-confirm': 'Hãy xác nhận tải tệp trên Google Drive.',
+    'drive-access': 'Kiểm tra quyền truy cập tệp rồi thử lại.',
+    'drive-unavailable': 'Tệp không khả dụng. Hãy kiểm tra đường dẫn Drive.',
+    'drive-quota': 'Google Drive đã đạt giới hạn tải xuống. Hãy thử lại sau.',
+    'drive-timeout': 'Google Drive phản hồi quá chậm. Hãy thử tải lại.',
+    'drive-network': 'Không kết nối được Google Drive. Hãy kiểm tra mạng rồi thử lại.',
+    'drive-no-file': 'Google Drive chưa gửi tệp. Hãy kiểm tra đường dẫn hoặc quyền chia sẻ.',
+    'drive-try-again': 'Bấm nút Tải xuống trên trang này để thử lại.',
     videos: 'Video trên trang',
     adblockOn: 'Quảng cáo và pop-up được chặn tự động.',
     on: 'Bật', off: 'Tắt', popupCount: 'Số pop-up đã chặn trên trang: {count}',
@@ -146,7 +164,7 @@ function renderBookmarkBar(bookmarks) {
 function updateStatus() {
   const copy = translations[currentLanguage];
   const pageMessage = currentState?.visible &&
-    (currentState.failure || (currentState.loading ? copy.loading : ''));
+    (currentState.failure || copy[currentState.driveState] || (currentState.loading ? copy.loading : ''));
   const message = notice ? copy[notice] : pageMessage || '';
   if (status.textContent !== message) status.textContent = message;
   reload.dataset.label = currentState?.loading ? 'stop' : 'reload';
@@ -244,9 +262,29 @@ window.deck.onPreferencesError(() => {
 window.deck.onChromeFocus((control) => {
   document.getElementById(control)?.focus();
 });
+const browserPanel = document.querySelector('#browser-panel');
+let lastToolbarControl;
+document.addEventListener('focusin', ({ target }) => {
+  if (target instanceof HTMLElement && target.matches('button, input, select') && !browserPanel.contains(target)) {
+    lastToolbarControl = target;
+  }
+});
+
+function focusPanel() {
+  (browserPanel.querySelector('button:enabled[data-primary]') || browserPanel.querySelector('button:enabled'))?.focus();
+}
+
 window.deck.onPanel(() => {
-  const panel = document.querySelector('#browser-panel');
-  (panel.querySelector('button:enabled[data-primary]') || panel.querySelector('button'))?.focus();
+  focusPanel();
+});
+window.deck.onChromeFocusRestore(() => {
+  const focused = document.activeElement;
+  const usable = (control) => control?.isConnected && !control.disabled && !control.closest('[hidden]');
+  if (currentState?.panel) {
+    if (!browserPanel.contains(focused) || !usable(focused)) focusPanel();
+  } else if (focused === document.body || !usable(focused)) {
+    (usable(lastToolbarControl) ? lastToolbarControl : document.getElementById('new-tab'))?.focus();
+  }
 });
 
 address.addEventListener('keydown', (event) => {
@@ -479,14 +517,15 @@ function renderPanel() {
       row.className = 'download-row';
       const details = document.createElement('div');
       const title = document.createElement('strong');
-      title.textContent = entry.name;
-      title.title = entry.file;
+      title.textContent = entry.name || copy.driveFile;
+      title.title = entry.name ? entry.file : title.textContent;
       const size = (bytes) => {
         const mb = Math.max(0, Number(bytes) || 0) / 1048576;
         return mb >= 1 ? mb.toFixed(1) + ' MB' : Math.round(mb * 1024) + ' KB';
       };
-      const progress = hint(copy[entry.state] + ' · ' + size(entry.received) +
-        (entry.total > 0 ? ' / ' + size(entry.total) : ''));
+      const driveMessage = entry.state.startsWith('drive-');
+      const progress = hint(copy[entry.state] + (driveMessage ? '' : ' · ' + size(entry.received) +
+        (entry.total > 0 ? ' / ' + size(entry.total) : '')));
       details.append(title);
       const summary = document.createElement('div');
       summary.className = 'download-summary';
@@ -503,7 +542,7 @@ function renderPanel() {
         summary.append(percentage);
       }
       details.append(summary);
-      if (!entry.terminal) {
+      if (!entry.terminal && entry.state !== 'drive-confirm') {
         const meter = document.createElement('progress');
         meter.setAttribute('aria-label', title.textContent);
         if (entry.total > 0) {
@@ -516,7 +555,8 @@ function renderPanel() {
       const command = (key, label) => button(copy[label], key + entry.id,
         () => window.deck.action('download-' + key, entry.id));
       if (!entry.terminal) {
-        if (entry.state === 'progressing' && entry.kind !== 'youtube') row.append(command('pause', 'pause'));
+        if (entry.state === 'drive-confirm') row.append(command('confirm', 'driveConfirmInTab'));
+        else if (entry.state === 'progressing' && entry.kind !== 'youtube') row.append(command('pause', 'pause'));
         else if (entry.canResume) row.append(command('resume', 'resumeDownload'));
         row.append(command('cancel', 'cancel'));
       } else if (entry.state === 'completed') row.append(command('reveal', 'showFile'));

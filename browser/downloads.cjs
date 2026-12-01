@@ -5,6 +5,7 @@ const { webURL } = require('./address.cjs');
 const { youtubeVideoURL } = require('./youtube-video.cjs');
 const { createParallelDownload, minimumSize, strongValidator, validCheckpoint, ChangedDownload } = require('./parallel-download.cjs');
 const videoFailures = new Set(['video-error', 'video-access', 'video-setup-error', 'video-unavailable']);
+const driveFailures = new Set(['drive-access', 'drive-unavailable', 'drive-quota', 'drive-timeout', 'drive-network', 'drive-no-file']);
 
 function createDownloads(session, { directory, defaultFolder, update, onStart, youtube }) {
   const file = directory && path.join(directory, 'downloads.json');
@@ -16,13 +17,14 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
   for (const entry of Array.isArray(stored?.entries) ? stored.entries.slice(0, 100) : []) {
     if (typeof entry?.id !== 'string' || typeof entry.name !== 'string' ||
         typeof entry.file !== 'string' || !path.isAbsolute(entry.file)) continue;
-    entries.set(entry.id, { ...entry, state: videoFailures.has(entry.state) || ['completed', 'cancelled', 'folder-error'].includes(entry.state)
+    entries.set(entry.id, { ...entry, state: videoFailures.has(entry.state) || driveFailures.has(entry.state) || ['completed', 'cancelled', 'folder-error'].includes(entry.state)
       ? entry.state : 'interrupted', terminal: true, canResume: false, url: webURL(entry.url) });
   }
   let updateTimer;
   let closed = false;
   const responses = new Map();
   const direct = new Map();
+  const driveRequests = new Map();
   const downloadsInParallel = new Map();
 
   function stagePath(file, id) {
@@ -294,9 +296,12 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
 
   function onDownload(event, item, contents) {
     const name = filename(item.getFilename());
+    const drive = driveRequests.get(contents?.id);
+    driveRequests.delete(contents?.id);
     const entry = {
-      id: randomUUID(), name, file: path.join(folder, name), url: webURL(item.getURL()),
-      state: 'progressing', received: 0, total: 0, canResume: false, terminal: false, started: Date.now(),
+      ...drive,
+      id: drive?.id || randomUUID(), name, file: path.join(folder, name), url: webURL(item.getURL()),
+      state: 'progressing', received: 0, total: 0, canResume: false, terminal: false, started: drive?.started || Date.now(),
     };
     const request = latest(direct, contents?.id + ':' + item.getURLChain()[0]);
     const explicit = !!request;
@@ -498,6 +503,34 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       track(direct, contents.id + ':' + url, options);
       contents.downloadURL(url);
     },
+    beginDrive(contents, url, title, retryId) {
+      const previous = entries.get(retryId);
+      const name = title ? filename(title) : '';
+      const entry = {
+        id: previous?.terminal ? previous.id : randomUUID(), name, file: folder,
+        url, driveURL: url, kind: 'drive', state: 'drive-connecting', received: 0, total: 0,
+        canResume: false, terminal: false, started: Date.now(),
+      };
+      entries.set(entry.id, entry);
+      driveRequests.set(contents.id, entry);
+      persist();
+      changed(true);
+      return entry.id;
+    },
+    updateDrive(contents, state, url) {
+      const entry = driveRequests.get(contents.id);
+      if (!entry) return false;
+      if (!url && state === entry.state) return true;
+      if (url) entry.url = entry.driveURL = url;
+      if (state) entry.state = state;
+      if (driveFailures.has(state) || state === 'cancelled') {
+        entry.terminal = true;
+        driveRequests.delete(contents.id);
+      }
+      persist();
+      changed(true);
+      return true;
+    },
     remove(id) {
       const entry = entries.get(id);
       if (!entry?.terminal) return;
@@ -531,6 +564,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
     close() {
       closed = true;
       clearTimeout(updateTimer);
+      driveRequests.clear();
       for (const transfer of downloadsInParallel.values()) {
         if (transfer.suspend) transfer.suspend();
         else transfer.cancel();

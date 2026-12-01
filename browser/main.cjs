@@ -19,11 +19,13 @@ const gaming = process.argv.includes('--gaming');
 const steamShortcut = gaming && process.argv.includes('--steam-shortcut');
 const chromeHeight = 172;
 const keyboardHeight = 288;
+const driveConnectionTimeout = 30_000;
 const keyboardReleaseAPI = 'https://api.github.com/repos/soullegacyvn-ux/Master-Keyboard/releases/latest';
 const keyboardReleaseRoot = 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/';
 const keyboardAssetRoot = 'https://release-assets.githubusercontent.com/github-production-release-asset/1467139518/';
 const controllerShortcuts = [[2, 'address'], [3, 'bookmarks'], [4, 'previous-tab'],
   [5, 'next-tab'], [8, 'tabs'], [9, 'address'], [11, 'new-tab']];
+app.enableSandbox();
 let window;
 let deckyLaunch;
 let pendingDeckyLaunch = process.argv.includes('--decky-launch');
@@ -58,6 +60,16 @@ function driveShareDownload(address) {
     if (value) download.searchParams.set(key, value);
   }
   return download.href;
+}
+
+function driveRetryAddress(target, source) {
+  const origin = webURL(source);
+  if (!isDriveDownload(target)) return origin && (driveShareDownload(origin) || origin);
+  const url = new URL(target);
+  url.hash = '';
+  url.searchParams.delete('confirm');
+  url.searchParams.delete('uuid');
+  return url.href;
 }
 
 function createWindow() {
@@ -120,18 +132,26 @@ function createWindow() {
     directory: app.getPath('userData'), defaultFolder: downloadFolder, update, youtube, onStart: onDownloadStart,
   });
   const downloadsFor = (tab = active) => tab?.privacy?.downloads || downloads;
+  function finishDriveTab(tab) {
+    clearTimeout(tab.driveTimer);
+    setImmediate(() => {
+      if (closing || !tabs.includes(tab)) return;
+      const returnToDownloads = tab === active;
+      if (returnToDownloads) {
+        const opener = tabs.includes(tab.driveOpener) ? tab.driveOpener :
+          tabs.find((entry) => entry !== tab && !entry.driveOpener && entry.privacy === tab.privacy);
+        if (opener) activate(opener);
+        else createTab(null, true, false, null, tab.privacy);
+      }
+      closeTab(tab);
+      if (returnToDownloads) openDownloads();
+    });
+  }
+
   function onDownloadStart(contents, explicit) {
     const tab = tabs.find((item) => item.view.webContents === contents);
-    if (tab?.driveOpener && tabs.includes(tab.driveOpener)) {
-      setImmediate(() => {
-        if (closing || !tabs.includes(tab)) return;
-        if (tab === active) {
-          if (tabs.includes(tab.driveOpener)) activate(tab.driveOpener);
-          openDownloads();
-        }
-        if (tab !== active) closeTab(tab);
-      });
-    } else if (!explicit && tab && tab === active && !panel) openDownloads();
+    if (tab?.driveOpener) finishDriveTab(tab);
+    else if (!explicit && tab && tab === active && !panel) openDownloads();
   }
   function createPrivateSession() {
     const browser = session.fromPartition('deck-browser-private-' + randomUUID(), { cache: false });
@@ -154,6 +174,9 @@ function createWindow() {
   let keyboardVisible = false;
   let steamKeyboardOpen = false;
   let textTarget;
+  let inputSurface = 'chrome';
+  let restoreSurface;
+  let panelReturnTo;
 
   function broadcastInput(contents) {
     if (!contents.isDestroyed()) contents.send('deck-input', controllerState, keyboardVisible);
@@ -171,8 +194,8 @@ function createWindow() {
       steamKeyboardOpen = open;
       deckyLaunch?.restoreAfterKeyboardChange();
       resize();
-      if (open && textTarget && textTarget !== chrome && !textTarget.isDestroyed()) {
-        textTarget.send('scroll-text-into-view');
+      if (open && textTarget && textTarget.contents === active?.view.webContents && !textTarget.frame.isDestroyed()) {
+        textTarget.frame.send('scroll-text-into-view');
       }
       update();
     }
@@ -180,6 +203,7 @@ function createWindow() {
     if (visible !== keyboardVisible) {
       keyboardVisible = visible;
       broadcast();
+      if (!visible) restoreInputFocus();
     }
   }
 
@@ -251,7 +275,7 @@ function createWindow() {
     }
     chrome.send('browser-state', {
       url,
-      canDownloadDriveFile: !!url && (isDriveDownload(url) || !!driveShareDownload(url)),
+      canDownloadDriveFile: !active.driveOpener && !!url && (isDriveDownload(url) || !!driveShareDownload(url)),
       title: page.getTitle() || active.rememberedTitle || '',
       back: page.navigationHistory.canGoBack(),
       forward: page.navigationHistory.canGoForward(),
@@ -282,6 +306,7 @@ function createWindow() {
       steamMenu: steamShortcut || deckyLaunch?.wasOpened() === true,
       fullscreen: window.isFullScreen(),
       downloadCount: transfers.filter((entry) => !entry.terminal).length,
+      driveState: manager.entry(active.driveDownload)?.state,
       downloads: panel === 'downloads' ? transfers : [],
       videoSearch: panel === 'videos' ? videoSearch : undefined,
       downloadFolder: manager.folder(),
@@ -299,6 +324,25 @@ function createWindow() {
     textTarget = undefined;
   }
 
+  function focusInput(surface, restoreChrome = false) {
+    inputSurface = surface;
+    if (!window.isFocused()) return;
+    const target = surface === 'page' ? active.view.webContents : chrome;
+    target.focus();
+    if (surface === 'chrome' && restoreChrome) chrome.send('restore-chrome-focus');
+  }
+
+  function rememberInputFocus() {
+    restoreSurface ??= inputSurface;
+  }
+
+  function restoreInputFocus() {
+    if (!active || !restoreSurface || !window.isFocused() || keyboardVisible) return;
+    const toPage = active.view.getVisible() && (fullscreenTab === active || restoreSurface === 'page');
+    restoreSurface = undefined;
+    focusInput(toPage ? 'page' : 'chrome', true);
+  }
+
   function leavePageFullscreen() {
     if (!fullscreenTab) return;
     const page = fullscreenTab.view.webContents;
@@ -309,6 +353,8 @@ function createWindow() {
 
   function showActive(focus = true) {
     const visible = active.showPage && !panel;
+    if (panel) panelReturnTo ??= inputSurface;
+    else panelReturnTo = undefined;
     if (!visible || fullscreenTab !== active) leavePageFullscreen();
     active.view.setVisible(visible);
     syncPageControls(active);
@@ -319,11 +365,15 @@ function createWindow() {
       active.view.webContents.loadURL(url).catch(() => {});
     }
     saveTabsSoon();
-    if (focus) {
-      if (visible) active.view.webContents.focus();
-      else chrome.focus();
-    }
+    if (focus) focusInput(visible ? 'page' : 'chrome');
     update();
+  }
+
+  function dismissPanel() {
+    const restoreChrome = panelReturnTo === 'chrome';
+    panel = null;
+    showActive(!restoreChrome);
+    if (restoreChrome) focusInput('chrome', true);
   }
 
   async function capturePreview(tab) {
@@ -374,6 +424,10 @@ function createWindow() {
   function closeTab(tab) {
     const index = tabs.indexOf(tab);
     if (index < 0) return;
+    if (tab.driveDownload) {
+      clearTimeout(tab.driveTimer);
+      downloadsFor(tab).updateDrive(tab.view.webContents, 'cancelled');
+    }
     const wasActive = tab === active;
     if (wasActive) resetText();
     tabs.splice(index, 1);
@@ -530,9 +584,11 @@ function createWindow() {
       chrome.send('address-error');
       return;
     }
-    const drive = pasted && (isDriveDownload(url) ? url : driveShareDownload(url));
+    const drive = isDriveDownload(url) ? url : pasted && driveShareDownload(url);
     const youtube = pasted && youtubeVideoURL(url);
-    if (drive) createTab(drive, true, false, null, active.privacy, { opener: active });
+    if (drive) createTab(drive, true, false, null, active.privacy, {
+      opener: active, title: page.getURL() === url && driveShareDownload(url) ? page.getTitle() : '',
+    });
     else if (youtube) downloadsFor().startVideo(youtube);
     else downloadsFor().start(page, url);
   }
@@ -630,7 +686,7 @@ function createWindow() {
           panel = null;
           showActive(false);
         }
-        chrome.focus();
+        focusInput('chrome');
         chrome.send('focus-address', value === true);
         break;
       case 'page':
@@ -638,9 +694,11 @@ function createWindow() {
           action('download-back');
           break;
         }
-        if (!panel && (webURL(page.getURL()) || active.pendingURL || page.isLoading())) active.showPage = true;
-        panel = null;
-        showActive();
+        if (panel) dismissPanel();
+        else {
+          if (webURL(page.getURL()) || active.pendingURL || page.isLoading()) active.showPage = true;
+          showActive();
+        }
         break;
       case 'panel':
         if (['tabs', 'bookmarks', 'settings', 'downloads'].includes(value)) {
@@ -649,9 +707,12 @@ function createWindow() {
             for (const tab of tabs) if (tab !== active && !tab.preview) void capturePreview(tab);
           }
           resetText();
-          panel = panel === value ? null : value;
-          showActive();
-          if (panel) chrome.send('focus-panel');
+          if (panel === value) dismissPanel();
+          else {
+            panel = value;
+            showActive();
+            chrome.send('focus-panel');
+          }
         }
         break;
       case 'tabs': action('panel', 'tabs'); break;
@@ -691,9 +752,25 @@ function createWindow() {
         const entry = downloadsFor().entry(value);
         if (entry?.terminal && entry.state !== 'completed' && entry.url) {
           if (entry.kind === 'youtube') downloadsFor().startVideo(entry.url, entry.name);
-          else if (isKeyboardTransfer(entry)) void downloadMasterKeyboard();
+          else if (entry.kind === 'drive') {
+            const retry = webURL(entry.driveURL);
+            if (isDriveDownload(retry)) {
+              createTab(retry, true, false, null, active.privacy, { opener: active, retryId: entry.id, title: entry.name });
+            } else if (retry) {
+              const source = tabs.find((tab) => tab.privacy === active.privacy && tab.view.webContents.getURL() === retry);
+              if (source) activate(source);
+              else createTab(retry);
+              chrome.send('browser-notice', 'drive-try-again');
+            }
+          } else if (isKeyboardTransfer(entry)) void downloadMasterKeyboard();
+          else if (isDriveDownload(entry.url)) startDownload(page, driveRetryAddress(entry.url));
           else startDownload(page, entry.url);
         }
+        break;
+      }
+      case 'download-confirm': {
+        const transfer = tabs.find((tab) => tab.privacy === active.privacy && tab.driveDownload === value);
+        if (transfer && downloadsFor().entry(value)?.state === 'drive-confirm') activate(transfer);
         break;
       }
       case 'download-reveal': {
@@ -705,7 +782,12 @@ function createWindow() {
         if (downloadsFor().remove(value) === false) chrome.send('preferences-error');
         break;
       case 'download-pause': case 'download-resume': case 'download-cancel':
-        downloadsFor().command(name.slice('download-'.length), value);
+        {
+          const transfer = name === 'download-cancel' && tabs.find((tab) =>
+            tab.privacy === active.privacy && tab.driveDownload === value);
+          if (transfer && downloadsFor(transfer).updateDrive(transfer.view.webContents, 'cancelled')) finishDriveTab(transfer);
+          else downloadsFor().command(name.slice('download-'.length), value);
+        }
         break;
       case 'download-folder':
         resetText();
@@ -743,11 +825,14 @@ function createWindow() {
         setQuickSetting('videoButton', !preferences.read().videoButton);
         break;
       case 'return-to-steam':
-        leavePageFullscreen();
+        rememberInputFocus();
         deckyLaunch?.returnToSteam();
         break;
       case 'steam-menu':
-        if ((steamShortcut || deckyLaunch?.wasOpened()) && steamKeyboard?.requestSteamMenu()) deckyLaunch?.yieldToSteam();
+        if ((steamShortcut || deckyLaunch?.wasOpened()) && steamKeyboard?.requestSteamMenu()) {
+          rememberInputFocus();
+          deckyLaunch?.yieldToSteam();
+        }
         break;
       case 'quit-browser':
         window.close();
@@ -773,7 +858,7 @@ function createWindow() {
         break;
       case 'toolbar':
         leavePageFullscreen();
-        chrome.focus();
+        focusInput('chrome');
         chrome.send('focus-chrome-control', steamShortcut ? 'steam-menu' : deckyLaunch?.wasOpened() ? 'return-to-steam' : 'new-tab');
         break;
       case 'switch-tab': activate(tabs.find((tab) => tab.id === value)); break;
@@ -867,29 +952,56 @@ function createWindow() {
     }
   }
 
-  function onTextFocus(event, rect, multiline) {
-    if (!steamKeyboard || !window.isFocused() || keyboardVisible) return;
-    const page = active.view.webContents;
-    if (event.sender !== chrome && event.sender !== page) return;
+  function onTextFocus(event, rect, multiline, screenOrigin) {
+    if (!steamKeyboard || !active || !window.isFocused() || keyboardVisible) return;
+    const { sender: contents, senderFrame: frame } = event;
+    const fromChrome = contents === chrome;
+    if (!frame || !contents.isFocused()) return;
+    if (fromChrome ? frame !== chrome.mainFrame :
+      contents !== active.view.webContents || !active.view.getVisible() || frame !== contents.focusedFrame) return;
     if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite)) return;
     const bounds = window.getContentBounds();
-    const offset = event.sender === page ? active.view.getBounds().y : 0;
-    const [x, y, width, height] = rect;
-    if (x < 0 || y < 0 || width <= 0 || height <= 0 || x >= bounds.width || y + offset >= bounds.height) return;
-    textTarget = event.sender;
-    steamKeyboard.request([
-      bounds.x + Math.round(x),
-      bounds.y + offset + Math.round(y),
-      Math.round(Math.min(width, bounds.width - x)),
-      Math.round(Math.min(height, bounds.height - y - offset)),
-    ], multiline === true);
-    refreshKeyboard();
+    const area = fromChrome ? { x: 0, y: 0, width: bounds.width, height: bounds.height } : active.view.getBounds();
+    const areaX = bounds.x + area.x;
+    const areaY = bounds.y + area.y;
+    let [x, y, width, height] = rect;
+    if (x < 0 || y < 0 || width <= 0 || height <= 0) return;
+    if (frame === contents.mainFrame) {
+      x += areaX;
+      y += areaY;
+    } else if (Array.isArray(screenOrigin) && screenOrigin.length === 2 && screenOrigin.every(Number.isFinite)) {
+      // Trusted pointer coordinates locate the field even when its frame has a different origin.
+      x += screenOrigin[0];
+      y += screenOrigin[1];
+    } else {
+      // A focused embedded field reached by keys may have no screen coordinates.
+      x = areaX + area.width / 2;
+      y = areaY + area.height / 2;
+      width = height = 1;
+    }
+    const left = Math.max(areaX, x);
+    const top = Math.max(areaY, y);
+    const right = Math.min(areaX + area.width, x + width);
+    const bottom = Math.min(areaY + area.height, y + height);
+    if (right <= left || bottom <= top) return;
+    if (steamKeyboard.request([
+      Math.round(left), Math.round(top), Math.max(1, Math.round(right - left)), Math.max(1, Math.round(bottom - top)),
+    ], multiline === true)) {
+      textTarget = { contents, frame };
+      refreshKeyboard();
+    }
   }
 
   function createTab(url = null, foreground = true, keepPanel = false, restored = null, privacy = active?.privacy, drive) {
     const view = new WebContentsView({
       ...drive?.options,
-      webPreferences: { ...drive?.options?.webPreferences, ...webPreferences, session: privacy?.browser || browsing },
+      webPreferences: {
+        ...drive?.options?.webPreferences,
+        ...webPreferences,
+        // This only runs our isolated, sandboxed preload in frames so it can report a user-focused field.
+        nodeIntegrationInSubFrames: !!steamKeyboard,
+        session: privacy?.browser || browsing,
+      },
     });
     const tab = {
       id: ++nextId, view, privacy, showPage: !!drive || restored?.showPage || false, failure: '', blockedPopups: 0,
@@ -901,17 +1013,68 @@ function createWindow() {
     view.setVisible(false);
     view.setBackgroundColor('#ffffff');
     window.contentView.addChildView(view);
+    page.on('focus', () => {
+      if (tab === active && !restoreSurface) inputSurface = 'page';
+    });
+    const manager = drive && downloadsFor(tab);
+    const source = drive && (webURL(drive.opener.view.webContents.getURL()) || drive.opener.pendingURL);
+    const popupTarget = drive?.target;
+    const popupFile = isDriveDownload(popupTarget) && new URL(popupTarget).searchParams.has('id');
+    let retryAddress = drive && driveRetryAddress(url || (popupFile ? popupTarget : null), source);
+    let driveNavigation = 0;
+
+    function driveFailed(state) {
+      if (!drive || closing || !tabs.includes(tab)) return;
+      if (manager.updateDrive(page, state)) finishDriveTab(tab);
+    }
+
+    function driveConnecting() {
+      if (!drive || !manager.updateDrive(page, 'drive-connecting')) return;
+      clearTimeout(tab.driveTimer);
+      tab.driveTimer = setTimeout(() => driveFailed('drive-timeout'), driveConnectionTimeout);
+      tab.driveTimer.unref();
+      driveNavigation += 1;
+    }
+
+    async function inspectDrivePage() {
+      const url = page.getURL();
+      if (!drive || !isDriveDownload(url) || manager.entry(tab.driveDownload)?.state !== 'drive-connecting') return;
+      const navigation = driveNavigation;
+      // Only read the destination of Google's confirmation control. Google handles consent in its own page.
+      const confirmation = await page.executeJavaScript(`(() => {
+        for (const form of document.forms) {
+          if (form.querySelector('[name=confirm], #uc-download-link')) return form.action;
+        }
+        return document.querySelector('a#uc-download-link')?.href || '';
+      })()`).catch(() => '');
+      if (closing || page.isDestroyed() || driveNavigation !== navigation || page.getURL() !== url ||
+          manager.entry(tab.driveDownload)?.state !== 'drive-connecting') return;
+      if (isDriveDownload(confirmation)) {
+        clearTimeout(tab.driveTimer);
+        manager.updateDrive(page, 'drive-confirm');
+      } else driveFailed('drive-no-file');
+    }
+
+    if (drive) {
+      const title = drive.title || (!url && source && driveShareDownload(source) ? drive.opener.view.webContents.getTitle() : '');
+      tab.driveDownload = manager.beginDrive(page, retryAddress, title, drive.retryId);
+      driveConnecting();
+    }
     page.on('before-input-event', (event, input) => {
       if (tab === active) onShortcut(event, input);
     });
     page.on('enter-html-full-screen', () => {
       if (tab !== active || !view.getVisible()) return;
       fullscreenTab = tab;
+      if (!keyboardVisible) focusInput('page');
       resize();
       update();
     });
     page.on('leave-html-full-screen', () => {
-      if (fullscreenTab === tab) fullscreenTab = undefined;
+      if (fullscreenTab === tab) {
+        fullscreenTab = undefined;
+        if (tab === active && view.getVisible() && !keyboardVisible) focusInput('page');
+      }
       if (tab === active) {
         resize();
         update();
@@ -928,8 +1091,11 @@ function createWindow() {
         if (drive && navigation.isMainFrame !== false) {
           if (target !== 'about:blank' && !isDriveDownload(target)) {
             navigation.preventDefault();
-            tab.failure = 'Google Drive did not send the file. Check that you have permission to download it.';
-            if (tab === active) update();
+            const blocked = webURL(target);
+            driveFailed(blocked && new URL(blocked).hostname === 'accounts.google.com' ? 'drive-access' : 'drive-no-file');
+          } else if (!isDriveDownload(retryAddress) && isDriveDownload(target) && new URL(target).searchParams.has('id')) {
+            retryAddress = driveRetryAddress(target, source);
+            manager.updateDrive(page, undefined, retryAddress);
           }
         } else if (!webURL(target)) navigation.preventDefault();
       });
@@ -950,15 +1116,21 @@ function createWindow() {
       return {
         action: 'allow',
         createWindow: (options) => createTab(null, tab === active, false, null, tab.privacy,
-          { opener: tab, options }).view.webContents,
+          { opener: tab, options, target: url }).view.webContents,
       };
     });
     page.on('did-start-loading', () => {
-      if (textTarget === page) resetText();
+      driveConnecting();
+      if (textTarget?.contents === page) resetText();
       tab.failure = '';
       update();
     });
-    page.on('did-navigate', (_event, url) => {
+    page.on('did-navigate', (_event, url, status) => {
+      if (drive && isDriveDownload(url)) {
+        if (status === 401 || status === 403) driveFailed('drive-access');
+        else if (status === 404 || status === 410) driveFailed('drive-unavailable');
+        else if (status === 429) driveFailed('drive-quota');
+      }
       tab.preview = undefined;
       tab.blockedPopups = 0;
         if (webURL(url)) tab.rememberedURL = webURL(url);
@@ -970,6 +1142,10 @@ function createWindow() {
       update();
     });
     page.on('did-stop-loading', update);
+    if (drive) {
+      page.on('did-finish-load', inspectDrivePage);
+      page.on('render-process-gone', () => driveFailed('drive-network'));
+    }
     page.on('did-navigate-in-page', (_event, url, mainFrame) => {
       if (mainFrame && webURL(url)) {
         tab.rememberedURL = webURL(url);
@@ -985,6 +1161,10 @@ function createWindow() {
     });
     page.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
       if (!mainFrame || code === -3) return;
+      if (drive) {
+        driveFailed('drive-network');
+        return;
+      }
       tab.failure = description;
       update();
     });
@@ -995,6 +1175,9 @@ function createWindow() {
     return tab;
   }
 
+  chrome.on('focus', () => {
+    if (!restoreSurface) inputSurface = 'chrome';
+  });
   chrome.on('before-input-event', onShortcut);
   chrome.on('dom-ready', () => broadcastInput(chrome));
 
@@ -1041,14 +1224,29 @@ function createWindow() {
     else startDownload(page, matched.url);
   }
 
-  ipcMain.on('video-button-click', onVideoButton);
-  ipcMain.on('page-gesture', onPageGesture);
-  ipcMain.on('user-link', onUserLink);
-  ipcMain.on('browser-action', onAction);
-  ipcMain.on('page-pointer', onPointer);
-  ipcMain.on('text-field-focus', onTextFocus);
+  const ipcListeners = Object.entries({
+    'video-button-click': onVideoButton,
+    'page-gesture': onPageGesture,
+    'user-link': onUserLink,
+    'browser-action': onAction,
+    'page-pointer': onPointer,
+  }).map(([channel, listener]) => [channel, (event, ...args) => {
+    if (event.senderFrame && event.senderFrame === event.sender.mainFrame) listener(event, ...args);
+  }]);
+  ipcListeners.push(['text-field-focus', onTextFocus]);
+  for (const [channel, listener] of ipcListeners) ipcMain.on(channel, listener);
   window.on('resize', resize);
-  window.on('focus', update);
+  function onWindowFocus() {
+    setImmediate(() => {
+      if (closing) return;
+      restoreInputFocus();
+      update();
+    });
+  }
+  window.on('focus', onWindowFocus);
+  window.on('show', onWindowFocus);
+  window.on('blur', rememberInputFocus);
+  window.on('hide', rememberInputFocus);
   window.on('enter-full-screen', update);
   window.on('leave-full-screen', update);
   function onResume() {
@@ -1058,7 +1256,7 @@ function createWindow() {
       broadcast();
       syncPageControls(active);
     }
-    update();
+    onWindowFocus();
   }
   powerMonitor.on('resume', onResume);
   window.on('close', () => {
@@ -1067,12 +1265,7 @@ function createWindow() {
     void browsing.cookies.flushStore().catch(() => {});
   });
   window.on('closed', () => {
-    ipcMain.removeListener('video-button-click', onVideoButton);
-    ipcMain.removeListener('page-gesture', onPageGesture);
-    ipcMain.removeListener('user-link', onUserLink);
-    ipcMain.removeListener('browser-action', onAction);
-    ipcMain.removeListener('page-pointer', onPointer);
-    ipcMain.removeListener('text-field-focus', onTextFocus);
+    for (const [channel, listener] of ipcListeners) ipcMain.removeListener(channel, listener);
     clearInterval(keyboardTimer);
     clearInterval(preferencesTimer);
     powerMonitor.removeListener('resume', onResume);

@@ -6,12 +6,21 @@ const action = (name, value) => ipcRenderer.send('browser-action', name, value);
 const padCallbacks = new Set();
 let nativeController;
 let keyboardVisible = false;
-ipcRenderer.on('deck-input', (_event, controller, visible) => {
-  nativeController = controller;
-  keyboardVisible = visible;
-});
+if (process.isMainFrame) {
+  ipcRenderer.on('deck-input', (_event, controller, visible) => {
+    nativeController = controller;
+    keyboardVisible = visible;
+  });
+}
 
-function showKeyboard(element) {
+function focusedElement() {
+  let element = document.activeElement;
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  return element;
+}
+
+function showKeyboard(element = focusedElement(), screenOrigin) {
+  if (!document.hasFocus() || document.visibilityState !== 'visible') return;
   if (!(element instanceof HTMLElement)) return;
   const textArea = element instanceof HTMLTextAreaElement;
   const editableInput = element instanceof HTMLInputElement &&
@@ -23,7 +32,40 @@ function showKeyboard(element) {
     Math.max(0, rect.x), Math.max(0, rect.y),
     Math.min(rect.right, innerWidth) - Math.max(0, rect.x),
     Math.min(rect.bottom, innerHeight) - Math.max(0, rect.y),
-  ], textArea || element.isContentEditable);
+  ], textArea || element.isContentEditable, screenOrigin);
+}
+
+if (!chrome || process.isMainFrame) {
+  ipcRenderer.on('scroll-text-into-view', () => {
+    focusedElement()?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  let lastGesture = -Infinity;
+  let pointerTarget;
+  let screenOrigin;
+  window.addEventListener('pointerdown', (event) => {
+    if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+    const path = event.composedPath();
+    const label = path.find((part) => part instanceof HTMLLabelElement);
+    lastGesture = performance.now();
+    pointerTarget = label?.control || path[0];
+    screenOrigin = [event.screenX - event.clientX, event.screenY - event.clientY];
+  }, true);
+  window.addEventListener('keydown', (event) => {
+    if (!event.isTrusted || event.repeat || event.key !== 'Tab') return;
+    lastGesture = performance.now();
+    pointerTarget = undefined;
+    screenOrigin = undefined;
+  }, true);
+  window.addEventListener('blur', () => { lastGesture = -Infinity; });
+  for (const type of ['focusin', 'click']) {
+    window.addEventListener(type, (event) => {
+      if (!event.isTrusted || performance.now() - lastGesture >= 450) return;
+      const field = focusedElement();
+      if (field && event.composedPath().includes(field) && (!pointerTarget || field.contains(pointerTarget))) {
+        showKeyboard(field, screenOrigin);
+      }
+    }, true);
+  }
 }
 
 function watchVideoButton() {
@@ -164,22 +206,6 @@ function watchVideoButton() {
 }
 
 if (process.isMainFrame) {
-  ipcRenderer.on('scroll-text-into-view', () => {
-    document.activeElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  });
-  let lastGesture = -Infinity;
-  for (const eventName of ['pointerdown', 'keydown']) {
-    window.addEventListener(eventName, (event) => {
-      if (event.isTrusted) lastGesture = performance.now();
-    }, true);
-  }
-  window.addEventListener('focusin', (event) => {
-    if (event.isTrusted && performance.now() - lastGesture < 450) showKeyboard(event.composedPath()[0]);
-  }, true);
-  window.addEventListener('click', (event) => {
-    if (event.isTrusted && performance.now() - lastGesture < 450) showKeyboard(event.composedPath()[0]);
-  }, true);
-
   if (!chrome) {
     watchVideoButton();
     for (const type of ['pointerdown', 'keydown']) {
@@ -273,17 +299,18 @@ if (process.isMainFrame) {
   }
 }
 
-if (chrome) {
+if (chrome && process.isMainFrame) {
   contextBridge.exposeInMainWorld('deck', {
     action,
-    showSteamKeyboard: () => showKeyboard(document.activeElement),
+    showSteamKeyboard: () => showKeyboard(),
     onPad: (callback) => { padCallbacks.add(callback); },
     onState: (callback) => ipcRenderer.on('browser-state', (_event, state) => callback(state)),
     onAddress: (callback) => ipcRenderer.on('focus-address', (_event, fromController) => {
       callback();
-      if (fromController) showKeyboard(document.activeElement);
+      if (fromController) showKeyboard();
     }),
     onChromeFocus: (callback) => ipcRenderer.on('focus-chrome-control', (_event, control) => callback(control)),
+    onChromeFocusRestore: (callback) => ipcRenderer.on('restore-chrome-focus', () => callback()),
     onPanel: (callback) => ipcRenderer.on('focus-panel', () => callback()),
     onPreferencesError: (callback) => ipcRenderer.on('preferences-error', () => callback()),
     onAddressError: (callback) => ipcRenderer.on('address-error', () => callback()),

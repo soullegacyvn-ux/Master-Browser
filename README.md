@@ -50,7 +50,11 @@ On a supported Drive file page, select **Download file** in the browser toolbar 
 
 Master Browser also clicks the YouTube player’s existing **Skip** button when it is visible and enabled.
 
-Select **Choose folder** to set the destination. In Gaming Mode, use the location field, folder list or shortcuts, then select **Use this folder**. **System picker** opens the platform folder dialog, which is also the default in Desktop Mode. The destination and recent download history are saved on the device. For eligible HTTP(S) files of at least 2 MiB, Master Browser checks byte-range support and downloads up to four segments at once. Verified segments in regular tabs are checkpointed, and **Resume** continues them after reopening the browser if the file is still the same on the server. Other transfers use Chromium and may require a retry.
+Select **Choose folder** to set the destination. In Gaming Mode, use the location field, folder list or shortcuts, then select **Use this folder**. **System picker** opens the platform folder dialog, which is also the default in Desktop Mode. The destination and recent download history are saved on the device. For eligible HTTP(S) files of at least 2 MiB, Master Browser checks byte-range support and downloads up to four segments at once. A segment that loses its connection retries from its last written byte while the other segments continue. Verified segments in regular tabs are checkpointed, and **Resume** continues them after reopening the browser if the file is still the same on the server. Single-connection downloads can also retry when the file server supports a verified byte range.
+
+## HEVC playback
+
+On Linux installations with FFmpeg, ffprobe, Bubblewrap and prlimit, **Play compatible video** can open a direct, unencrypted, same-origin HEVC video inside its page. The limit is 96 MiB and 10 minutes per video. FFmpeg converts the video locally in a sandbox. The site's media policy still applies.
 
 ## Steam and Decky
 
@@ -63,7 +67,7 @@ The Decky panel offers settings for the theme, toolbar position, default search 
 
 Select **Steam menu** on the browser toolbar to choose a running game while the browser stays open. Select **Master Browser** in the left menu to return to your tabs.
 
-In Gaming Mode, selecting a text field opens the Steam keyboard through the Decky plugin. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
+In Gaming Mode, selecting a text field in the Master Browser Steam shortcut opens the Steam keyboard through the Decky plugin. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
 
 In Gaming Mode, choose **Install Master Keyboard** on the new tab page or in Master Browser's Decky panel to open Decky's installer. On the desktop, **Download Master Keyboard** saves the stable release ZIP through Downloads.
 

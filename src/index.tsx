@@ -11,15 +11,18 @@ const steam = window as any;
 
 type KeyboardRequest = {
   id: string;
+  appId: number;
+  expiresAt: number;
   bounds: [number, number, number, number];
   multiline: boolean;
 };
 type ChildProps = { children?: ReactNode; route?: string };
 type RunningMenuItemProps = { app?: { app_type?: number; display_name?: string } };
-const syncKeyboard = callable<[string, boolean], KeyboardRequest | { menu: true } | { installKeyboard: true } | null>('keyboard_sync');
-const launchBrowser = callable<[], 'opened' | 'missing' | 'no-session' | 'failed'>('open_browser');
+const syncKeyboard = callable<[string, boolean, number], KeyboardRequest | { menu: true } | { installKeyboard: true } | null>('keyboard_sync');
+const launchBrowser = callable<[], 'opened' | 'missing' | 'no-session' | 'restart-needed' | 'failed'>('open_browser');
 type Shortcut = { launcher: string; directory: string; version: string; icon: string };
 const getShortcut = callable<[], Shortcut | null>('steam_shortcut');
+const getSavedShortcut = callable<[string], number | null>('steam_saved_shortcut');
 const getArtwork = callable<[string], string>('steam_artwork');
 type Settings = { theme: string; engine: string; toolbarPosition: string; videoButton: boolean };
 const getBrowserSettings = callable<[], Settings>('get_browser_settings');
@@ -38,9 +41,9 @@ async function installMasterKeyboard() {
   try {
     const result = await requestCompanionInstall({
       name: 'Master Keyboard',
-      version: '1.2.16',
-      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.16/Master-Keyboard-1.2.16.zip',
-      checksum: '853a5c64ff3f954d54655345eaf164b4582abfa2631213bb98d7e69355720875',
+      version: '1.2.20',
+      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.20/Master-Keyboard-1.2.20.zip',
+      checksum: '3a50674666cbf30c7e3fa237892cacf2171ef93f0fd9af2e2c4c2a9f803aa26a',
     });
     if (result === 'already-installed') toaster.toast({ title: NAME, body: 'Master Keyboard is already installed.' });
   } catch (error) {
@@ -49,23 +52,70 @@ async function installMasterKeyboard() {
   }
 }
 
-function installedShortcut() {
-  return [...(steam.appStore?.m_mapApps?.values() ?? [])].find((app: any) =>
-    app.app_type === NON_STEAM && app.display_name === NAME && typeof app.GetGameID === 'function');
+let steamAccount: string | undefined;
+let shortcutId: number | undefined;
+let shortcutSetup: Promise<boolean> | undefined;
+
+type ShortcutAccountWatch = { account?: string; listener?: (account: string | undefined) => void };
+
+function watchShortcutAccount(listener: NonNullable<ShortcutAccountWatch['listener']>) {
+  const key = Symbol.for('master-browser.shortcut-account-watch');
+  let watch = steam[key] as ShortcutAccountWatch | undefined;
+  if (!watch) {
+    // Steam may not provide an unsubscribe handle. Keep this registration across Decky reloads.
+    const registration: ShortcutAccountWatch = { listener };
+    steam[key] = watch = registration;
+    steam.SteamClient?.User?.RegisterForCurrentUserChanges?.((user: { strSteamID?: string }) => {
+      registration.account = user?.strSteamID;
+      registration.listener?.(registration.account);
+    });
+  } else {
+    watch.listener = listener;
+    listener(watch.account);
+  }
+  return () => {
+    if (watch.listener === listener) watch.listener = undefined;
+  };
 }
 
-let shortcutSetup: Promise<boolean> | undefined;
+function installedShortcut() {
+  const app = shortcutId && steam.appStore?.m_mapApps?.get(shortcutId);
+  return app?.app_type === NON_STEAM && typeof app.GetGameID === 'function' ? app : undefined;
+}
 
 function ensureShortcut() {
   shortcutSetup ??= (async () => {
-    const config = await getShortcut();
+    const account = steamAccount;
     const apps = steam.SteamClient?.Apps;
-    if (!config || typeof apps?.AddShortcut !== 'function' || !steam.appStore?.m_mapApps) return false;
-    const current = installedShortcut();
-    const id = current?.appid ?? await apps.AddShortcut(NAME, config.launcher, '', config.launcher);
-    if (!id) return false;
+    if (!account || !steam.appStore?.m_bIsInitialized || typeof apps?.AddShortcut !== 'function') return false;
+    const config = await getShortcut();
+    if (!config || steamAccount !== account) return false;
+
+    let id = installedShortcut()?.appid as number | undefined;
+    const pendingKey = `master-browser-shortcut-pending:${account}`;
+    if (!id) {
+      // Steam's app map can omit saved shortcuts during startup and plugin reloads.
+      const saved = await getSavedShortcut(account);
+      if (steamAccount !== account || !steam.appStore?.m_bIsInitialized || saved === null) return false;
+      if (saved) {
+        id = saved;
+        localStorage.removeItem(pendingKey);
+      } else {
+        // A shortcut already seen in this session may briefly be missing during refresh.
+        if (shortcutId) return false;
+        // Give Steam time to persist a request made by an earlier plugin instance.
+        const pending = Number(localStorage.getItem(pendingKey) ?? 0);
+        const now = Date.now();
+        if (pending > 0 && now >= pending && now - pending < 60_000) return false;
+        localStorage.setItem(pendingKey, String(now));
+        const created = await apps.AddShortcut(NAME, config.launcher, '', config.launcher);
+        if (steamAccount !== account || !Number.isInteger(created) || !created) return false;
+        id = created >>> 0;
+      }
+    }
+    shortcutId = id;
     const setupKey = `master-browser-shortcut:${id}:${config.version}`;
-    if (!current || !localStorage.getItem(setupKey)) {
+    if (!localStorage.getItem(setupKey)) {
       apps.SetShortcutName(id, NAME);
       apps.SetShortcutExe(id, JSON.stringify(config.launcher));
       apps.SetShortcutStartDir(id, JSON.stringify(config.directory));
@@ -77,6 +127,7 @@ function ensureShortcut() {
         for (const [assetType, kind] of artwork.entries()) {
           try {
             const data = await getArtwork(kind);
+            if (steamAccount !== account) return false;
             if (data) await apps.SetCustomArtworkForApp(id, data, 'png', assetType);
           } catch (error) {
             console.debug('[Master Browser] Steam artwork:', kind, error);
@@ -123,7 +174,9 @@ async function openBrowser() {
     const result = await launchBrowser();
     if (result === 'opened') return;
     toaster.toast({ title: NAME, body: result === 'missing' ? 'Run the Master Browser desktop installer first.'
-      : result === 'no-session' ? 'Open Master Browser from Steam Gaming Mode.' : 'Could not open Master Browser.' });
+      : result === 'no-session' ? 'Open Master Browser from Steam Gaming Mode.'
+      : result === 'restart-needed' ? 'Close the running Master Browser window, then open it again.'
+      : 'Could not open Master Browser.' });
   } catch (error) {
     console.debug('[Master Browser] Launch:', error);
     toaster.toast({ title: NAME, body: 'Could not open Master Browser.' });
@@ -247,29 +300,58 @@ function patchSteamMenu() {
   };
 }
 
+function steamAppId(value: unknown) {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= -0x80000000 && value <= 0xffffffff) {
+    return (value >>> 0) || undefined;
+  }
+}
+
+function keyboardVisibleForApp(store: any, appId: number | undefined) {
+  const windows: any[] = [...(store.WindowStore?.SteamUIWindows ?? [])];
+  return windows.some((window) =>
+    steamAppId(window.MainRunningAppID) === appId &&
+    (window.VirtualKeyboardManager?.IsShowingVirtualKeyboard?.Value === true || window.BRouteMatch?.('/keyboard'))
+  );
+}
+
+function showBrowserKeyboard(main: any, request: KeyboardRequest) {
+  const keyboard = main.VirtualKeyboardManager;
+  if (typeof main.NavigateWithoutChangingFocus !== 'function' ||
+      typeof keyboard?.SetDismissOnEnterKey !== 'function' ||
+      typeof keyboard.SetTextFieldLocation !== 'function') return false;
+  keyboard.SetDismissOnEnterKey(!request.multiline);
+  keyboard.SetTextFieldLocation(...request.bounds);
+  keyboard.SetVirtualKeyboardHidden?.();
+  main.NavigateWithoutChangingFocus('/keyboard', true, true);
+  return true;
+}
+
 function bridgeKeyboard() {
   let requestId = '';
   let openedAt = 0;
   let busy = false;
   let active = true;
+  let previousAppId: number | undefined;
   let previousVisibility = false;
   const timer = window.setInterval(async () => {
     const store = steam.SteamUIStore;
     const main = store?.WindowStore?.GamepadUIMainWindowInstance;
-    if (!main || typeof store.OnModalKeyboardMessage !== 'function' || busy) return;
-    const appId = main.MainRunningAppID || 0;
-    const windows: any[] = [...(store.WindowStore?.SteamUIWindows ?? [])];
-    const keyboardOpen = windows.some((window) =>
-      (window.MainRunningAppID >>> 0) === (appId >>> 0) &&
-      (window.VirtualKeyboardManager?.IsShowingVirtualKeyboard?.Value === true || window.BRouteMatch?.('/keyboard'))
-    );
+    if (!main || busy) return;
+    const appId = steamAppId(main.MainRunningAppID);
+    if (appId !== previousAppId) {
+      requestId = '';
+      openedAt = 0;
+      previousAppId = appId;
+    }
+    const keyboardOpen = keyboardVisibleForApp(store, appId);
     if (requestId && previousVisibility && !keyboardOpen) openedAt = 0;
     previousVisibility = keyboardOpen;
     const opening = performance.now() - openedAt < 500 && openedAt > 0;
     busy = true;
     try {
       if (opening && !keyboardOpen) return;
-      const request = await syncKeyboard(requestId, keyboardOpen);
+      const browserApp = appId && appId === steamAppId(shortcutId) ? appId : 0;
+      const request = await syncKeyboard(requestId, keyboardOpen, browserApp);
       if (!active || !request) return;
       if ('installKeyboard' in request) {
         dismissSteamKeyboard(main);
@@ -281,14 +363,11 @@ function bridgeKeyboard() {
         main.MenuStore?.OpenSideMenu?.(1);
         return;
       }
-      if ((main.MainRunningAppID || 0) !== appId) return;
+      if (!browserApp || request.appId !== browserApp || request.expiresAt <= Date.now() ||
+          steamMainWindow() !== main || steamAppId(main.MainRunningAppID) !== browserApp ||
+          steamAppId(shortcutId) !== browserApp) return;
       requestId = request.id;
-      if (!keyboardOpen) {
-        const [nXPosition, nYPosition, nWidth, nHeight] = request.bounds;
-        store.OnModalKeyboardMessage({
-          nAppID: appId, nXPosition, nYPosition, nWidth, nHeight,
-          bChordInvoked: true, bEnterDismissesKeyboard: !request.multiline,
-        });
+      if (!keyboardVisibleForApp(store, browserApp) && showBrowserKeyboard(main, request)) {
         openedAt = performance.now();
       }
     } catch (error) {
@@ -390,13 +469,27 @@ function Content() {
 }
 
 export default definePlugin(() => {
+  let shortcutTimer: number | undefined;
+  function stopShortcutTimer() {
+    window.clearInterval(shortcutTimer);
+    shortcutTimer = undefined;
+  }
   function setupSteamShortcut() {
+    const account = steamAccount;
     void ensureShortcut().then((installed) => {
-      if (installed) window.clearInterval(shortcutTimer);
+      if (installed && steamAccount === account) stopShortcutTimer();
     }).catch((error) => console.debug('[Master Browser] Steam shortcut:', error));
   }
-  const shortcutTimer = window.setInterval(setupSteamShortcut, 5000);
-  setupSteamShortcut();
+  const stopAccountWatch = watchShortcutAccount((account) => {
+    if (account === steamAccount) return;
+    stopShortcutTimer();
+    steamAccount = account;
+    shortcutId = undefined;
+    if (account) {
+      shortcutTimer = window.setInterval(setupSteamShortcut, 5000);
+      setupSteamShortcut();
+    }
+  });
   let unpatch = patchSteamMenu();
   const patchTimer = window.setInterval(() => {
     unpatch ??= patchSteamMenu();
@@ -409,7 +502,10 @@ export default definePlugin(() => {
     icon: <BrowserIcon />,
     content: <Content />,
     onDismount() {
-      window.clearInterval(shortcutTimer);
+      stopAccountWatch();
+      steamAccount = undefined;
+      shortcutId = undefined;
+      stopShortcutTimer();
       window.clearInterval(patchTimer);
       unpatch?.();
       stopKeyboard();

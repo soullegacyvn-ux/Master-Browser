@@ -1,8 +1,14 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const minimumSize = 2 * 1024 * 1024;
 const partCount = 4;
+const networkTimeout = 60_000;
+const checkpointInterval = 15_000;
+const writeSize = 512 * 1024;
+const attemptsWithoutProgress = 5;
+const maxBackoff = 60_000;
 
 function strongValidator(etag, modified, date) {
   if (/^"[^"]*"$/.test(etag || '')) return { header: 'etag', value: etag };
@@ -29,23 +35,33 @@ function validCheckpoint(size, offsets) {
 }
 
 class ChangedDownload extends Error {}
+class UnavailableDownload extends Error {}
+class DownloadStorageError extends Error {}
 
-function createParallelDownload(session, { url, size, validator, file, offsets, onMode, onProgress, onCheckpoint }) {
+function unavailableStatus(status) {
+  return [400, 401, 403, 404, 405, 410].includes(status);
+}
+
+function createParallelDownload(session, { url, size, validator, file, offsets, onMode, onProgress, onRetry, onCheckpoint }) {
   const parts = ranges(size).map((part, index) => ({ ...part, offset: offsets?.[index] ?? part.start }));
   let initialized = !!offsets;
   let verified = false;
-  let lastCheckpoint = 0;
+  let lastCheckpoint = -Infinity;
+  let savedBytes = parts.reduce((total, part) => total + part.offset - part.start, 0);
   let checkpointing;
 
   function checkpoint(handle, force = false) {
     if (!onCheckpoint) return;
     if (checkpointing) return force ? checkpointing.then(() => checkpoint(handle, true)) : undefined;
-    if (!force && Date.now() - lastCheckpoint < 650) return;
+    if (!force && Date.now() - lastCheckpoint < checkpointInterval) return;
     const saved = parts.map((part) => part.offset);
     const received = parts.reduce((total, part, index) => total + saved[index] - part.start, 0);
-    if (!received) return;
+    if (received === savedBytes || !received) return;
     lastCheckpoint = Date.now();
-    checkpointing = handle.datasync().then(() => onCheckpoint(saved, received))
+    checkpointing = handle.datasync().then(() => {
+      onCheckpoint(saved, received);
+      savedBytes = received;
+    })
       .catch(() => {}).finally(() => { checkpointing = undefined; });
     return checkpointing;
   }
@@ -70,45 +86,107 @@ function createParallelDownload(session, { url, size, validator, file, offsets, 
         (encoding && encoding.toLowerCase() !== 'identity')) {
       await response.body?.cancel().catch(() => {});
       if ([200, 206, 412, 416].includes(response.status)) throw new ChangedDownload('File changed');
-      throw new Error('The server did not return the requested file segment');
+      if (unavailableStatus(response.status)) {
+        throw new UnavailableDownload('The file link is no longer available');
+      }
+      const error = new Error('The server did not return the requested file segment');
+      const retryAfter = response.headers.get('retry-after');
+      if (retryAfter && (response.status === 429 || response.status === 503)) {
+        error.retryAfter = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+      }
+      throw error;
     }
     return response.body;
   }
 
-  async function writePart(part, handle, signal) {
-    if (part.offset > part.end) return;
+  async function readPart(part, handle, signal) {
     const deadline = new AbortController();
     const combined = AbortSignal.any([signal, deadline.signal]);
     let timer;
     let reader;
-    function restartTimer() {
-      clearTimeout(timer);
-      timer = setTimeout(() => deadline.abort(), 20_000);
+    let pending = [];
+    let bytes = 0;
+    let nextFlush = performance.now() + 750;
+
+    async function network(operation) {
+      timer = setTimeout(() => deadline.abort(), networkTimeout);
+      try {
+        return await operation();
+      } finally {
+        clearTimeout(timer);
+      }
     }
+
+    async function flush() {
+      const data = pending.length === 1 ? pending[0] : Buffer.concat(pending, bytes);
+      pending = [];
+      bytes = 0;
+      nextFlush = performance.now() + 750;
+      let written = 0;
+      try {
+        while (written < data.byteLength) {
+          const { bytesWritten } = await handle.write(data, written, data.byteLength - written, part.offset);
+          if (!bytesWritten) throw new Error('Could not write segment');
+          part.offset += bytesWritten;
+          written += bytesWritten;
+        }
+      } catch (error) {
+        throw new DownloadStorageError('Could not write segment', { cause: error });
+      }
+      onProgress(parts.reduce((total, entry) => total + entry.offset - entry.start, 0));
+      void checkpoint(handle);
+    }
+
     try {
-      restartTimer();
-      const body = await range(part.offset, part.end, combined);
+      const body = await network(() => range(part.offset, part.end, combined));
       reader = body.getReader();
       while (true) {
-        restartTimer();
-        const { done, value } = await reader.read();
+        const { done, value } = await network(() => reader.read());
         if (done) break;
-        if (part.offset + value.byteLength > part.end + 1) throw new Error('Segment too large');
-        let written = 0;
-        while (written < value.byteLength) {
-          const result = await handle.write(value, written, value.byteLength - written, part.offset);
-          if (!result.bytesWritten) throw new Error('Could not write segment');
-          part.offset += result.bytesWritten;
-          written += result.bytesWritten;
+        if (part.offset + bytes + value.byteLength > part.end + 1) {
+          throw new ChangedDownload('Segment is larger than the requested byte range');
         }
-        onProgress(parts.reduce((total, entry) => total + entry.offset - entry.start, 0));
-        void checkpoint(handle);
+        pending.push(value);
+        bytes += value.byteLength;
+        if (bytes >= writeSize || performance.now() >= nextFlush) await flush();
         signal.throwIfAborted();
       }
+      if (bytes) await flush();
       if (part.offset !== part.end + 1) throw new Error('Incomplete segment');
+    } catch (error) {
+      if (bytes && !signal.aborted && !(error instanceof ChangedDownload)) await flush();
+      throw error;
     } finally {
-      clearTimeout(timer);
       await reader?.cancel().catch(() => {});
+    }
+  }
+
+  async function writePart(part, handle, signal) {
+    let failures = 0;
+    let lastProgress = part.offset;
+    while (part.offset <= part.end) {
+      try {
+        await readPart(part, handle, signal);
+        return;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ChangedDownload || error instanceof UnavailableDownload ||
+            error instanceof DownloadStorageError) throw error;
+        if (part.offset - lastProgress >= 2 * writeSize) {
+          failures = 0;
+          lastProgress = part.offset;
+        }
+        if (part.offset > part.end) return;
+        if (failures >= attemptsWithoutProgress || error.retryAfter > maxBackoff) throw error;
+        const backoff = Math.max(1000 * 2 ** failures, error.retryAfter || 0);
+        failures += 1;
+        onRetry?.(1);
+        try {
+          await delay(backoff, undefined, { signal });
+        } finally {
+          onRetry?.(-1);
+        }
+      }
     }
   }
 
@@ -124,7 +202,9 @@ function createParallelDownload(session, { url, size, validator, file, offsets, 
 
     const flags = constants.O_RDWR | constants.O_NOFOLLOW |
       (initialized ? 0 : constants.O_CREAT | constants.O_EXCL);
-    const handle = await fs.open(file, flags, 0o600);
+    const handle = await fs.open(file, flags, 0o600).catch((error) => {
+      throw new DownloadStorageError('Could not open staged file', { cause: error });
+    });
     initialized = true;
     try {
       let failure;
@@ -138,12 +218,15 @@ function createParallelDownload(session, { url, size, validator, file, offsets, 
       }));
       if (failure) throw failure;
       signal.throwIfAborted();
-      if ((await handle.stat()).size !== size) throw new Error('Unexpected final file size');
+      if ((await handle.stat()).size !== size) throw new DownloadStorageError('Unexpected final file size');
     } finally {
       await checkpoint(handle, true);
-      await handle.close();
+      await handle.close().catch((error) => {
+        throw new DownloadStorageError('Could not save staged file', { cause: error });
+      });
     }
   };
 }
 
-module.exports = { createParallelDownload, minimumSize, strongValidator, validCheckpoint, ChangedDownload };
+module.exports = { createParallelDownload, minimumSize, strongValidator, validCheckpoint, ChangedDownload,
+  UnavailableDownload, DownloadStorageError, unavailableStatus };

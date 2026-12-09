@@ -16,7 +16,10 @@ function createSteamKeyboard(windowId) {
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077)) return null;
   const requestPath = path.join(directory, 'request.json');
   const statusPath = path.join(directory, 'status.json');
+  const browserPath = path.join(directory, 'browser-window.json');
+  const visibilityPath = path.join(directory, 'keyboard-visibility.json');
   const menuPath = path.join(directory, 'menu.json');
+  const browserId = randomUUID();
   let current;
 
   function writeRequest(file, request) {
@@ -31,7 +34,34 @@ function createSteamKeyboard(windowId) {
     }
   }
 
+  function readStatus(file, id) {
+    try {
+      const status = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const age = Date.now() - status.time;
+      if (status.id === id && age >= 0 && age < 1500) return status.visible === true;
+    } catch {}
+    return null;
+  }
+
   return {
+    watchVisibility(callback) {
+      try {
+        const watcher = fs.watch(directory, { persistent: false }, (_event, filename) => {
+          if (!filename || filename === 'status.json' || filename === 'keyboard-visibility.json') callback();
+        });
+        watcher.on('error', () => watcher.close());
+        return () => watcher.close();
+      } catch {
+        return null;
+      }
+    },
+    markFocused: () => writeRequest(browserPath, { id: browserId, windowId }),
+    close() {
+      try {
+        const browser = JSON.parse(fs.readFileSync(browserPath, 'utf8'));
+        if (browser.id === browserId) fs.unlinkSync(browserPath);
+      } catch {}
+    },
     requestSteamMenu: () => writeRequest(menuPath, { time: Date.now() }),
     requestMasterKeyboardInstall: () => writeRequest(menuPath, { action: 'install-keyboard', time: Date.now(), windowId }),
     request(bounds, multiline) {
@@ -42,17 +72,13 @@ function createSteamKeyboard(windowId) {
       return true;
     },
     state() {
-      if (!current) return null;
-      try {
-        const status = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
-        if (status.id === current.id && Date.now() - status.time < 1500) {
-          if (!status.visible) current = null;
-          return status.visible ? 'open' : null;
-        }
-      } catch {}
-      if (Date.now() - current.time < 800) return 'pending';
-      current = null;
-      return null;
+      if (current) {
+        const visible = readStatus(statusPath, current.id);
+        if (visible === true) return 'open';
+        if (visible === false || Date.now() - current.time >= 800) current = null;
+      }
+      if (readStatus(visibilityPath, browserId) === true) return 'open';
+      return current ? 'pending' : null;
     },
   };
 }

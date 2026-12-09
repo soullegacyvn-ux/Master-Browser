@@ -4,13 +4,23 @@ const chrome = process.argv.includes('--deck-chrome');
 const action = (name, value) => ipcRenderer.send('browser-action', name, value);
 
 const padCallbacks = new Set();
+const nativePresses = [];
 let nativeController;
 let keyboardVisible = false;
 if (process.isMainFrame) {
   ipcRenderer.on('deck-input', (_event, controller, visible) => {
+    const prior = nativeController?.[0];
+    const buttons = controller?.[0];
+    if (prior && buttons && !visible && !keyboardVisible && document.hasFocus()) {
+      const presses = buttons.map((down, index) => down && !prior[index]);
+      if (presses.some(Boolean) && nativePresses.length < 16) nativePresses.push(presses);
+    } else {
+      nativePresses.length = 0;
+    }
     nativeController = controller;
     keyboardVisible = visible;
   });
+  window.addEventListener('blur', () => { nativePresses.length = 0; });
 }
 
 function focusedElement() {
@@ -19,25 +29,27 @@ function focusedElement() {
   return element;
 }
 
+function editable(element) {
+  return element instanceof HTMLElement && !element.readOnly && !element.disabled && element.inputMode !== 'none' &&
+    (element instanceof HTMLTextAreaElement || element.isContentEditable ||
+      (element instanceof HTMLInputElement &&
+        ['text', 'email', 'password', 'url', 'search', 'tel', 'number'].includes(element.type)));
+}
+
 function showKeyboard(element = focusedElement(), screenOrigin) {
-  if (!document.hasFocus() || document.visibilityState !== 'visible') return;
-  if (!(element instanceof HTMLElement)) return;
-  const textArea = element instanceof HTMLTextAreaElement;
-  const editableInput = element instanceof HTMLInputElement &&
-    ['text', 'email', 'password', 'url', 'search', 'tel', 'number'].includes(element.type);
-  if (!(textArea || editableInput || element.isContentEditable) || element.readOnly ||
-      element.disabled || element.inputMode === 'none') return;
+  if (!document.hasFocus() || document.visibilityState !== 'visible' || !editable(element)) return;
   const rect = element.getBoundingClientRect();
   ipcRenderer.send('text-field-focus', [
     Math.max(0, rect.x), Math.max(0, rect.y),
     Math.min(rect.right, innerWidth) - Math.max(0, rect.x),
     Math.min(rect.bottom, innerHeight) - Math.max(0, rect.y),
-  ], textArea || element.isContentEditable, screenOrigin);
+  ], element instanceof HTMLTextAreaElement || element.isContentEditable, screenOrigin);
 }
 
 if (!chrome || process.isMainFrame) {
   ipcRenderer.on('scroll-text-into-view', () => {
-    focusedElement()?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const element = focusedElement();
+    if (editable(element)) element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
   let lastGesture = -Infinity;
   let pointerTarget;
@@ -210,9 +222,30 @@ if (process.isMainFrame) {
     watchVideoButton();
     for (const type of ['pointerdown', 'keydown']) {
       window.addEventListener(type, (event) => {
-        if (event.isTrusted && !event.repeat) ipcRenderer.send('page-gesture');
+        if (!event.isTrusted || event.repeat) return;
+        const activates = type === 'pointerdown' ? event.isPrimary && event.button === 0 :
+          event.key === 'Enter' || event.key === ' ';
+        ipcRenderer.send('page-gesture', activates ? 'activate' : 'other');
       }, true);
     }
+    let scrollTimer;
+    let lastScrollSent = -Infinity;
+    function reportScroll() {
+      scrollTimer = undefined;
+      lastScrollSent = performance.now();
+      ipcRenderer.send('page-scroll', location.href, [scrollX, scrollY]);
+    }
+    window.addEventListener('scroll', () => {
+      if (scrollTimer !== undefined) return;
+      const remaining = 150 - (performance.now() - lastScrollSent);
+      if (remaining <= 0) reportScroll();
+      else scrollTimer = setTimeout(reportScroll, remaining);
+    }, { passive: true });
+    window.addEventListener('pagehide', () => {
+      if (scrollTimer === undefined) return;
+      clearTimeout(scrollTimer);
+      reportScroll();
+    });
     const directFile = /\.(?:zip|rar|7z|tar(?:\.gz|\.bz2|\.xz)?|tgz|deb|rpm|appimage|msi|exe|dmg|iso|apk)$/i;
     function activateLink(event) {
       if (!event.isTrusted || event.defaultPrevented || event.shiftKey || event.altKey ||
@@ -372,12 +405,14 @@ if (process.isMainFrame) {
           .map((item) => [item.buttons.map((button) => button.pressed), item.axes])[0]);
       if (!pad) {
         previous = null;
+        nativePresses.length = 0;
         cursor?.style.setProperty('display', 'none', 'important');
         return;
       }
       const [buttons, axes] = pad;
       const lastButtons = previous;
       const pressed = (index) => lastButtons && buttons[index] && !lastButtons[index];
+      const presses = nativeController ? nativePresses.splice(0) : [buttons.map((_button, index) => pressed(index))];
       const command = !nativeController && [[2, 'address'], [4, 'previous-tab'], [5, 'next-tab'], [3, 'bookmarks'], [8, 'tabs'], [9, 'address'], [11, 'new-tab']]
         .find(([index]) => pressed(index));
       previous = buttons;
@@ -387,12 +422,14 @@ if (process.isMainFrame) {
       }
 
       if (chrome) {
-        const input = {
-          accept: !!pressed(0), cancel: !!pressed(1), left: !!pressed(14), right: !!pressed(15),
-          up: !!pressed(12), down: !!pressed(13),
-        };
-        if (Object.values(input).some(Boolean)) {
-          for (const callback of padCallbacks) callback(input);
+        for (const edges of presses) {
+          const input = {
+            accept: !!edges[0], cancel: !!edges[1], left: !!edges[14], right: !!edges[15],
+            up: !!edges[12], down: !!edges[13],
+          };
+          if (Object.values(input).some(Boolean)) {
+            for (const callback of padCallbacks) callback(input);
+          }
         }
         return;
       }
@@ -403,13 +440,15 @@ if (process.isMainFrame) {
       const clamp = (value, limit) => Math.max(0, Math.min(limit - 1, value));
       x = clamp((x ?? innerWidth / 2) + dx * step * 0.95, innerWidth);
       y = clamp((y ?? innerHeight / 2) + dy * step * 0.95, innerHeight);
-      if (dx || dy || pressed(0)) {
+      if (dx || dy || presses.some((edges) => edges[0])) {
         showCursor();
         pointer('move');
       }
-      if (pressed(0)) pointer('click');
       if (scroll) pointer('scroll', -scroll * step * 1.7);
-      if (pressed(1)) action('toolbar');
+      for (const edges of presses) {
+        if (edges[0]) pointer('click');
+        if (edges[1]) action('toolbar');
+      }
     }
 
     requestAnimationFrame(poll);

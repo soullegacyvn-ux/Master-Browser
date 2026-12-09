@@ -14,4 +14,8 @@ cp "$source_dir/packaging/"{install.sh,INSTALL.txt} "$stage/"
 node -p 'require(process.argv[1]).version' "$stage/app/package.json" > "$stage/VERSION"
 npm ci --prefix "$stage/app" --omit=dev --ignore-scripts --no-audit --no-fund
 mv "$stage/app/node_modules" "$stage/app/runtime-dependencies"
+(
+  cd "$stage"
+  find app install.sh -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f 1
+) > "$stage/BUNDLE_SHA256"
 cp -a "$stage/." "$destination/"

@@ -96,11 +96,22 @@ def gamescope_session():
     return None, None
 
 
-def has_gaming_focus(window_id):
+def gamescope_window_focus(window_id):
     if type(window_id) is not int or window_id <= 0:
-        return False
+        return {}
     root, _ = gamescope_session()
-    return bool(root and x_properties(root, "GAMESCOPE_FOCUSED_WINDOW").get("GAMESCOPE_FOCUSED_WINDOW") == window_id)
+    if not root:
+        return {}
+    focus = x_properties(root, "GAMESCOPE_FOCUSED_WINDOW", "GAMESCOPE_FOCUSED_APP")
+    return focus if focus.get("GAMESCOPE_FOCUSED_WINDOW") == window_id else {}
+
+
+def focused_gaming_app(window_id):
+    return gamescope_window_focus(window_id).get("GAMESCOPE_FOCUSED_APP")
+
+
+def has_gaming_focus(window_id):
+    return bool(gamescope_window_focus(window_id))
 
 
 async def launch_browser():
@@ -123,15 +134,21 @@ async def launch_browser():
     }
     for key in ("SteamAppId", "SteamGameId", "LD_PRELOAD", "WAYLAND_DISPLAY"):
         environment.pop(key, None)
-    process = await asyncio.create_subprocess_exec(
-        str(launcher), "--decky-launch", cwd=launcher.parent, env=environment, start_new_session=True,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        status = await asyncio.wait_for(process.wait(), timeout=0.25)
-    except TimeoutError:
-        return "opened"
-    return "opened" if status == 0 else "failed"
+    with tempfile.TemporaryDirectory(prefix="master-browser-launch-", dir=runtime) as directory:
+        ready = Path(directory) / "ready"
+        process = await asyncio.create_subprocess_exec(
+            str(launcher), "--decky-launch", f"--decky-ready={ready}",
+            cwd=launcher.parent, env=environment, start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            if ready.is_file():
+                return "opened"
+            if process.returncode not in (None, 0):
+                return "failed"
+            await asyncio.sleep(0.05)
+    return "restart-needed" if process.returncode == 0 else "failed"
 
 
 def local_browser_version(root):
@@ -146,6 +163,36 @@ def local_browser_version(root):
     return version if re.fullmatch(r"\d+\.\d+\.\d+", version) else ""
 
 
+def browser_install_healthy(root, version, fingerprint=None):
+    app = root / f"app-{version}"
+    try:
+        runtime_version = (app / "electron-version").read_text().strip()
+        if not re.fullmatch(r"\d+\.\d+\.\d+", runtime_version):
+            return False
+        if fingerprint and (app / "bundle-sha256").read_text().strip() != fingerprint:
+            return False
+        app_files = ("main.cjs", "index.html", "preload.cjs", "ui.js", "style.css",
+                     "node_modules/@ghostery/adblocker/package.json")
+        if tuple(map(int, version.split("."))) >= (0, 2, 31):
+            app_files += ("hevc-playback.cjs", "hevc-preload.cjs")
+        if not all((app / name).is_file() and (app / name).stat().st_size > 0 for name in app_files):
+            return False
+        if not all(os.access(root / launcher, os.X_OK) for launcher in ("deck-browser", "launch-gaming.sh")):
+            return False
+        for runtime in (root / "electron", root / f"electron-{runtime_version}"):
+            try:
+                if (os.access(runtime / "electron", os.X_OK) and
+                        (runtime / "version").read_text().strip() == runtime_version and
+                        all((runtime / name).stat().st_size > 0 for name in
+                            ("libffmpeg.so", "resources.pak", "icudtl.dat"))):
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
 def install_packaged_browser(root):
     kit = Path(__file__).parent / "assets" / "browser-kit"
     if not (kit / "VERSION").is_file():
@@ -155,10 +202,12 @@ def install_packaged_browser(root):
         raise ValueError("Invalid packaged browser version.")
     installed = local_browser_version(root)
     if installed and tuple(map(int, installed.split("."))) >= tuple(map(int, bundled.split("."))):
-        if os.access(root / "launch-gaming.sh", os.X_OK):
+        fingerprint_file = kit / "BUNDLE_SHA256"
+        fingerprint = fingerprint_file.read_text().strip() if installed == bundled and fingerprint_file.is_file() else None
+        if browser_install_healthy(root, installed, fingerprint):
             return
         if installed != bundled:
-            raise ValueError("Reinstall the current Master Browser version to repair its launcher.")
+            raise ValueError("Reinstall the current Master Browser version to repair its files.")
     if os.geteuid() == 0:
         raise PermissionError("Install Master Browser as the desktop user.")
     environment = {key: value for key, value in os.environ.items() if key not in {"LD_LIBRARY_PATH", "LD_PRELOAD"}}
@@ -197,7 +246,98 @@ def read_runtime_request(file):
     return None
 
 
+def parse_steam_shortcuts(data):
+    offset = 0
+
+    def string():
+        nonlocal offset
+        end = data.index(0, offset)
+        value = data[offset:end]
+        offset = end + 1
+        return value
+
+    def object_at(depth):
+        nonlocal offset
+        if depth > 4:
+            raise ValueError("Unexpected Steam shortcut nesting.")
+        fields = {}
+        while offset < len(data):
+            kind = data[offset]
+            offset += 1
+            if kind == 8:
+                return fields
+            key = string()
+            if kind == 0:
+                value = object_at(depth + 1)
+            elif kind == 1:
+                value = string()
+            elif kind == 2 and offset + 4 <= len(data):
+                value = int.from_bytes(data[offset:offset + 4], "little")
+                offset += 4
+            else:
+                raise ValueError("Unsupported Steam shortcut field.")
+            fields[key.lower()] = value
+        raise ValueError("Incomplete Steam shortcut file.")
+
+    shortcuts = object_at(0).get(b"shortcuts")
+    if not isinstance(shortcuts, dict) or offset != len(data):
+        raise ValueError("Invalid Steam shortcut file.")
+    return shortcuts.values()
+
+
+def saved_steam_shortcut(steam_id, home):
+    if not isinstance(steam_id, str) or not re.fullmatch(r"[0-9]{17}", steam_id):
+        return None
+    account = int(steam_id) - 76561197960265728  # Public individual SteamID64 prefix.
+    if not 0 < account <= 0xffffffff:
+        return None
+    userdata = next((root for root in (home / ".steam/steam/userdata", home / ".local/share/Steam/userdata")
+                     if root.is_dir()), None)
+    if userdata is None:
+        return None
+    directory = userdata / str(account) / "config"
+    if not directory.is_dir():
+        return None
+    file = directory / "shortcuts.vdf"
+    max_size = 4 * 1024 * 1024
+    try:
+        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        # Steam has not needed to write this profile's shortcut file yet.
+        return 0
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            data = stream.read(max_size + 1)
+        if len(data) > max_size:
+            return None
+        launcher = (home / "Applications/DeckBrowser/launch-gaming.sh").resolve()
+        matches = []
+        for shortcut in parse_steam_shortcuts(data):
+            if not isinstance(shortcut, dict):
+                continue
+            app_id = shortcut.get(b"appid")
+            exe = shortcut.get(b"exe", b"")
+            if not isinstance(app_id, int) or app_id < 0x80000000 or not isinstance(exe, bytes):
+                continue
+            path = Path(os.fsdecode(exe.strip(b'"')))
+            if path.is_absolute() and path.name == launcher.name and path.resolve() == launcher:
+                played = shortcut.get(b"lastplaytime", 0)
+                matches.append((played if isinstance(played, int) else 0, app_id))
+        return max(matches, default=(0, 0))[1]
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 class Plugin:
+    def __init__(self):
+        self.keyboard_status = None
+        self.keyboard_visibility = None
+        self.served_keyboard_request = None
+
     async def steam_shortcut(self):
         root = Path.home() / "Applications" / "DeckBrowser"
         async with INSTALL_LOCK:
@@ -209,6 +349,9 @@ class Plugin:
         assets = root / f"app-{version}" / "assets"
         return {"launcher": str(launcher), "directory": str(root), "version": version,
                 "icon": str(assets / "steam-icon.png")}
+
+    async def steam_saved_shortcut(self, steam_id):
+        return await asyncio.to_thread(saved_steam_shortcut, steam_id, Path.home())
 
     async def steam_artwork(self, kind):
         if not isinstance(kind, str) or kind not in STEAM_ARTWORK:
@@ -232,10 +375,34 @@ class Plugin:
         await asyncio.to_thread(write_json, directory / f"{key}.json", value)
         return await asyncio.to_thread(get_quick_settings)
 
-    async def keyboard_sync(self, acknowledged: str, visible: bool):
+    async def _publish_keyboard_visibility(self, directory, visible, browser_app):
+        previous = self.keyboard_visibility
+        if not visible and not (previous and previous[2]):
+            return
+        browser = read_runtime_request(directory / "browser-window.json")
+        if browser is None or not valid_id(browser.get("id")):
+            self.keyboard_visibility = None
+            return
+        browser_id = browser["id"]
+        now = int(time.time() * 1000)
+        observed = (visible, browser_app)
+        if previous and previous[:2] == (browser_id, observed) and 0 <= now - previous[3] < 650:
+            return
+        in_browser = visible and (browser_app or await asyncio.to_thread(has_gaming_focus, browser.get("windowId")))
+        if in_browser or (previous and previous[0] == browser_id and previous[2]):
+            try:
+                write_json(directory / "keyboard-visibility.json", {"id": browser_id, "time": now, "visible": in_browser})
+            except OSError:
+                return
+        self.keyboard_visibility = (browser_id, observed, in_browser, now)
+
+    async def keyboard_sync(self, acknowledged: str, visible: bool, browser_app: int = 0):
         directory = runtime_directory()
         if directory is None:
             return None
+        visible = visible is True
+        browser_app = browser_app if type(browser_app) is int and 0 < browser_app <= 0xffffffff else 0
+        await self._publish_keyboard_visibility(directory, visible, bool(browser_app))
         menu_path = directory / "menu.json"
         menu = read_runtime_request(menu_path)
         if menu is not None:
@@ -247,26 +414,47 @@ class Plugin:
                         return {"installKeyboard": True}
                 elif "action" not in menu:
                     return {"menu": True}
-        request = read_runtime_request(directory / "request.json")
+        request_path = directory / "request.json"
+        request = read_runtime_request(request_path)
         if request is None:
             return None
         request_id = request.get("id")
         if not valid_id(request_id):
             return None
         now = int(time.time() * 1000)
-        if acknowledged == request_id:
+        served = self.served_keyboard_request
+        if acknowledged == request_id and served == (request_id, browser_app):
+            status = self.keyboard_status
+            if status and status[:2] == (request_id, visible):
+                # The browser only needs a fresh heartbeat while the keyboard is open.
+                if not visible or 0 <= now - status[2] < 650:
+                    return None
             try:
-                write_json(directory / "status.json", {"id": request_id, "time": now, "visible": visible is True})
+                write_json(directory / "status.json", {"id": request_id, "time": now, "visible": visible})
             except OSError:
                 pass
+            else:
+                self.keyboard_status = (request_id, visible, now)
+            return None
+        if not browser_app or (served and served[0] == request_id):
             return None
         bounds = request.get("bounds")
         timestamp = request.get("time")
         window_id = request.get("windowId")
-        if (type(timestamp) is int and 0 <= now - timestamp < 1100 and isinstance(bounds, list)
-                and len(bounds) == 4 and all(type(value) is int and -32768 <= value <= 32768
-                                            for value in bounds)
-                and bounds[2] > 0 and bounds[3] > 0):
-            if await asyncio.to_thread(has_gaming_focus, window_id):
-                return {"id": request_id, "bounds": bounds, "multiline": request.get("multiline") is True}
-        return None
+        if (type(timestamp) is not int or not 0 <= now - timestamp < 1100 or not isinstance(bounds, list)
+                or len(bounds) != 4 or not all(type(value) is int and -32768 <= value <= 32768 for value in bounds)
+                or bounds[2] <= 0 or bounds[3] <= 0 or type(window_id) is not int or window_id <= 0):
+            return None
+        observer_path = directory / "browser-window.json"
+        observer = read_runtime_request(observer_path)
+        if not (observer and valid_id(observer.get("id")) and observer.get("windowId") == window_id):
+            return None
+        if await asyncio.to_thread(focused_gaming_app, window_id) != browser_app:
+            return None
+        served = self.served_keyboard_request
+        if ((served and served[0] == request_id) or not 0 <= time.time() * 1000 - timestamp < 1100
+                or read_runtime_request(request_path) != request or read_runtime_request(observer_path) != observer):
+            return None
+        self.served_keyboard_request = (request_id, browser_app)
+        return {"id": request_id, "appId": browser_app, "expiresAt": timestamp + 1100,
+                "bounds": bounds, "multiline": request.get("multiline") is True}

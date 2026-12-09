@@ -4,47 +4,72 @@ umask 077
 kit="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root="${DECK_BROWSER_INSTALL_DIR:-$HOME/Applications/DeckBrowser}"
 version="$(<"$kit/VERSION")"
-electron_version=45.5.0
-electron_sha=36b44cd0c3d355ee74557bea2353e4539f96e1a09733a52a052bd093134a6142
+bundle="$(<"$kit/BUNDLE_SHA256")"
+electron_version=45.6.2
+electron_sha=4beccc1630912fadb849df005f950a19c521d2f4bac5be0627e3c70d665d0203
 
 if [[ "$(id -u)" -eq 0 || "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   printf '%s\n' 'Run this installer on x86-64 Linux as your normal user.' >&2
   exit 1
 fi
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -r "$kit/app/main.cjs" ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$bundle" =~ ^[0-9a-f]{64}$ && -s "$kit/app/main.cjs" ]]
 mkdir -p "$root"
 exec 9>"$root/.install.lock"
 flock 9
 stage="$(mktemp -d "$root/.install.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 
+runtime_healthy() {
+  [[ -x "$1/electron" && -s "$1/version" && "$(<"$1/version")" == "$electron_version" &&
+     -s "$1/libffmpeg.so" && -s "$1/resources.pak" && -s "$1/icudtl.dat" ]]
+}
+
+app_healthy() {
+  [[ -s "$1/main.cjs" && -s "$1/index.html" && -s "$1/preload.cjs" && -s "$1/ui.js" && -s "$1/style.css" &&
+     -f "$1/hevc-playback.cjs" && -s "$1/hevc-playback.cjs" &&
+     -f "$1/hevc-preload.cjs" && -s "$1/hevc-preload.cjs" &&
+     -s "$1/node_modules/@ghostery/adblocker/package.json" && -s "$1/electron-version" &&
+     "$(<"$1/electron-version")" == "$electron_version" &&
+     -s "$1/bundle-sha256" && "$(<"$1/bundle-sha256")" == "$bundle" ]]
+}
+
+replace_directory() {
+  local replacement="$1" existing="$2" backup="$stage/previous-${2##*/}"
+  if [[ -e "$existing" || -L "$existing" ]]; then
+    mv -T -- "$existing" "$backup"
+  fi
+  if ! mv -T -- "$replacement" "$existing"; then
+    if [[ -e "$backup" || -L "$backup" ]]; then mv -T -- "$backup" "$existing"; fi
+    return 1
+  fi
+}
+
 runtime="$root/electron-$electron_version"
-if [[ -x "$root/electron/electron" && -f "$root/electron/version" ]] &&
-    [[ "$(<"$root/electron/version")" == "$electron_version" ]]; then
+if runtime_healthy "$root/electron"; then
   runtime="$root/electron"
 fi
-if [[ ! -x "$runtime/electron" ]]; then
+if ! runtime_healthy "$runtime"; then
   asset="electron-v$electron_version-linux-x64.zip"
   curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
     --max-time 300 --output "$stage/electron.zip" \
     "https://github.com/electron/electron/releases/download/v$electron_version/$asset"
   printf '%s  %s\n' "$electron_sha" "$stage/electron.zip" | sha256sum --check --status
   unzip -q "$stage/electron.zip" -d "$stage/electron"
-  test "$(<"$stage/electron/version")" = "$electron_version"
-  mv -T -- "$stage/electron" "$runtime"
+  runtime_healthy "$stage/electron"
+  replace_directory "$stage/electron" "$runtime"
 fi
 
 app="$root/app-$version"
-if [[ ! -e "$app" ]]; then
+if ! app_healthy "$app"; then
   cp -a "$kit/app" "$stage/app"
   if [[ -d "$stage/app/runtime-dependencies" ]]; then
     mv -T -- "$stage/app/runtime-dependencies" "$stage/app/node_modules"
   fi
   printf '%s\n' "$electron_version" > "$stage/app/electron-version"
-  mv -T -- "$stage/app" "$app"
+  printf '%s\n' "$bundle" > "$stage/app/bundle-sha256"
+  app_healthy "$stage/app"
+  replace_directory "$stage/app" "$app"
 fi
-test -r "$app/main.cjs"
-test "$(<"$app/electron-version")" = "$electron_version"
 
 cat > "$stage/deck-browser" <<'LAUNCHER'
 #!/usr/bin/env bash
@@ -55,7 +80,8 @@ version="$(<"$root/current-version")"
 app="$root/app-$version"
 runtime_version="$(<"$app/electron-version")"
 runtime="$root/electron-$runtime_version"
-if [[ -x "$root/electron/electron" && -f "$root/electron/version" ]] &&
+if [[ -x "$root/electron/electron" && -s "$root/electron/version" && -s "$root/electron/libffmpeg.so" &&
+      -s "$root/electron/resources.pak" && -s "$root/electron/icudtl.dat" ]] &&
     [[ "$(<"$root/electron/version")" == "$runtime_version" ]]; then
   runtime="$root/electron"
 fi
@@ -80,6 +106,6 @@ if [[ -f "$kit/Master Browser.zip" ]]; then
   mv -T -- "$stage/Master Browser.zip" "$root/Master Browser.zip"
 fi
 mv -T -- "$stage/launch-gaming.sh" "$root/launch-gaming.sh"
-mv -T -- "$stage/current-version" "$root/current-version"
 mv -T -- "$stage/deck-browser" "$root/deck-browser"
+mv -T -- "$stage/current-version" "$root/current-version"
 printf 'Master Browser %s installed in %s\n' "$version" "$root"

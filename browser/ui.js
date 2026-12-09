@@ -39,7 +39,8 @@ const translations = {
     stop: 'Stop loading', home: 'Home', address: 'Address or search term',
     placeholder: 'Search or enter a URL', go: 'Go', language: 'Language', search: 'Search',
     fullscreen: 'Fullscreen', addressShort: 'Address', history: 'History',
-    resume: 'Resume page', pointer: 'Pointer', scroll: 'Scroll', select: 'Select',
+    resume: 'Resume page', tabCrash: 'This tab stopped responding. Reload to reopen it.',
+    pointer: 'Pointer', scroll: 'Scroll', select: 'Select',
     done: 'Done',
     searchWeb: 'Search the web', tabs: 'Tabs', allTabs: 'All tabs', bookmarks: 'Bookmarks', settings: 'Settings', newTab: 'New tab',
     bookmarkBar: 'Bookmarks bar',
@@ -74,8 +75,14 @@ const translations = {
     defaultFolder: 'Downloads folder', folderUnavailable: 'This folder is unavailable.',
     pause: 'Pause', resumeDownload: 'Resume', cancel: 'Cancel', retry: 'Retry',
     removeDownload: 'Remove', removeDownloadEntry: 'Remove from downloads',
-    connections: '{count} connections', showFile: 'Show in folder', progressing: 'Downloading', paused: 'Paused', completed: 'Complete',
+    connections: '{count} connections', showFile: 'Show in folder', progressing: 'Downloading',
+    retrying: 'Reconnecting…', paused: 'Paused', completed: 'Complete',
+    connecting: 'Connecting…', saving: 'Saving…',
     cancelled: 'Cancelled', interrupted: 'Interrupted', 'folder-error': 'Could not save to this folder',
+    'download-timeout': 'The download timed out. Try again.',
+    'download-network': 'The download connection failed. Try again.',
+    'download-access': 'The link expired or access was denied. Reopen the source page for a fresh link.',
+    'download-changed': 'The file changed on the server. Start the download again.',
     loading: 'Loading…', invalid: 'Enter an HTTP(S) address or a search term.',
   },
   vi: {
@@ -95,7 +102,8 @@ const translations = {
     stop: 'Dừng tải', home: 'Trang chủ', address: 'Địa chỉ hoặc từ khóa',
     placeholder: 'Từ khóa hoặc URL', go: 'Mở', language: 'Ngôn ngữ', search: 'Tìm kiếm',
     fullscreen: 'Toàn màn hình', addressShort: 'Địa chỉ', history: 'Lịch sử',
-    resume: 'Quay lại trang', pointer: 'Con trỏ', scroll: 'Cuộn', select: 'Chọn',
+    resume: 'Quay lại trang', tabCrash: 'Tab này đã ngừng phản hồi. Tải lại để mở lại.',
+    pointer: 'Con trỏ', scroll: 'Cuộn', select: 'Chọn',
     done: 'Xong',
     searchWeb: 'Tìm trên web', tabs: 'Tab', allTabs: 'Tất cả tab', bookmarks: 'Dấu trang', settings: 'Cài đặt', newTab: 'Tab mới',
     bookmarkBar: 'Thanh dấu trang',
@@ -130,8 +138,14 @@ const translations = {
     defaultFolder: 'Thư mục tải xuống', folderUnavailable: 'Không truy cập được thư mục này.',
     pause: 'Tạm dừng', resumeDownload: 'Tiếp tục', cancel: 'Hủy', retry: 'Thử lại',
     removeDownload: 'Xóa mục', removeDownloadEntry: 'Xóa khỏi danh sách tải',
-    connections: '{count} luồng', showFile: 'Mở thư mục', progressing: 'Đang tải', paused: 'Đã tạm dừng', completed: 'Hoàn tất',
+    connections: '{count} luồng', showFile: 'Mở thư mục', progressing: 'Đang tải',
+    retrying: 'Đang kết nối lại…', paused: 'Đã tạm dừng', completed: 'Hoàn tất',
+    connecting: 'Đang kết nối…', saving: 'Đang lưu…',
     cancelled: 'Đã hủy', interrupted: 'Gián đoạn', 'folder-error': 'Không thể lưu vào thư mục này',
+    'download-timeout': 'Quá thời gian tải. Hãy thử lại.',
+    'download-network': 'Không thể kết nối để tải. Hãy thử lại.',
+    'download-access': 'Liên kết đã hết hạn hoặc bị từ chối. Hãy mở lại trang nguồn để lấy liên kết mới.',
+    'download-changed': 'Tệp trên máy chủ đã thay đổi. Hãy tải lại từ đầu.',
     loading: 'Đang tải…', invalid: 'Hãy nhập địa chỉ HTTP(S) hoặc từ khóa tìm kiếm.',
   },
 };
@@ -163,8 +177,10 @@ function renderBookmarkBar(bookmarks) {
 
 function updateStatus() {
   const copy = translations[currentLanguage];
-  const pageMessage = currentState?.visible &&
-    (currentState.failure || copy[currentState.driveState] || (currentState.loading ? copy.loading : ''));
+  resume.textContent = copy[currentState?.crashed ? 'reload' : 'resume'];
+  const pageMessage = (currentState?.visible || currentState?.crashed) &&
+    (copy[currentState.failure] || currentState.failure || copy[currentState.driveState] ||
+      (currentState.loading ? copy.loading : ''));
   const message = notice ? copy[notice] : pageMessage || '';
   if (status.textContent !== message) status.textContent = message;
   reload.dataset.label = currentState?.loading ? 'stop' : 'reload';
@@ -248,7 +264,8 @@ window.deck.onState((state) => {
   document.querySelector('[data-action=back]').disabled = !state.back;
   document.querySelector('[data-action=forward]').disabled = !state.forward;
   reload.disabled = !state.url && !state.loading && !state.failure;
-  resume.hidden = !state.url;
+  resume.hidden = !state.url && !state.crashed;
+  resume.dataset.action = state.crashed ? 'reload' : 'page';
   renderTabs();
   renderBookmarkBar(state.bookmarks);
   updateStatus();
@@ -394,7 +411,8 @@ function renderPanel() {
   const draft = controls.querySelector('#download-url')?.value;
   if (!keepControls) controls.replaceChildren();
   controls.dataset.key = controlsKey;
-  items.replaceChildren();
+  if (kind !== 'downloads' || items.dataset.renderedPanel !== 'downloads') items.replaceChildren();
+  items.dataset.renderedPanel = kind;
   items.classList.toggle('preview-grid', kind === 'tabs');
 
   function button(label, name, fn, primary = false) {
@@ -511,64 +529,89 @@ function renderPanel() {
       controls.append(form, button(copy.downloadFromPage, 'find-videos', () => window.deck.action('find-videos')));
     }
     controls.querySelector('[data-panel-control=find-videos]').disabled = !state.url;
-    if (!state.downloads.length) items.append(hint(copy.noDownloads));
+    const existingRows = new Map([...items.children].map((row) => [row.dataset.downloadId, row]));
+    const rows = [];
+    const size = (bytes) => {
+      const mb = Math.max(0, Number(bytes) || 0) / 1048576;
+      if (mb >= 1024) return (mb / 1024).toFixed(2) + ' GB';
+      return mb >= 1 ? mb.toFixed(1) + ' MB' : Math.round(mb * 1024) + ' KB';
+    };
     for (const entry of state.downloads) {
-      const row = document.createElement('div');
-      row.className = 'download-row';
-      const details = document.createElement('div');
-      const title = document.createElement('strong');
+      let row = existingRows.get(entry.id);
+      if (!row) {
+        row = document.createElement('div');
+        row.className = 'download-row';
+        row.dataset.downloadId = entry.id;
+        const details = document.createElement('div');
+        const summary = document.createElement('div');
+        summary.className = 'download-summary';
+        const connections = document.createElement('span');
+        connections.className = 'download-connections';
+        summary.append(hint(''), connections, document.createElement('span'));
+        details.append(document.createElement('strong'), summary, document.createElement('progress'));
+        row.append(details);
+      }
+      existingRows.delete(entry.id);
+      const details = row.firstElementChild;
+      const [title, summary, meter] = details.children;
+      const [progress, connections, percentage] = summary.children;
       title.textContent = entry.name || copy.driveFile;
-      title.title = entry.name ? entry.file : title.textContent;
-      const size = (bytes) => {
-        const mb = Math.max(0, Number(bytes) || 0) / 1048576;
-        return mb >= 1 ? mb.toFixed(1) + ' MB' : Math.round(mb * 1024) + ' KB';
-      };
-      const driveMessage = entry.state.startsWith('drive-');
-      const progress = hint(copy[entry.state] + (driveMessage ? '' : ' · ' + size(entry.received) +
-        (entry.total > 0 ? ' / ' + size(entry.total) : '')));
-      details.append(title);
-      const summary = document.createElement('div');
-      summary.className = 'download-summary';
-      summary.append(progress);
-      if (entry.connections > 1) {
-        const mode = document.createElement('span');
-        mode.className = 'download-connections';
-        mode.textContent = copy.connections.replace('{count}', entry.connections);
-        summary.append(mode);
-      }
-      if (!entry.terminal && entry.total > 0) {
-        const percentage = document.createElement('span');
-        percentage.textContent = Math.min(100, Math.floor(entry.received * 100 / entry.total)) + '%';
-        summary.append(percentage);
-      }
-      details.append(summary);
-      if (!entry.terminal && entry.state !== 'drive-confirm') {
-        const meter = document.createElement('progress');
+      title.title = entry.file || title.textContent;
+      const showSize = ['progressing', 'retrying', 'paused', 'interrupted', 'saving', 'completed'].includes(entry.state);
+      progress.textContent = (copy[entry.state] || copy.interrupted) + (showSize ? ' · ' + size(entry.received) +
+        (entry.total > 0 ? ' / ' + size(entry.total) : '') : '');
+      connections.hidden = !(entry.connections > 1);
+      if (!connections.hidden) connections.textContent = copy.connections.replace('{count}', entry.connections);
+      percentage.hidden = entry.terminal || !(entry.total > 0);
+      if (!percentage.hidden) percentage.textContent = Math.min(100, Math.floor(entry.received * 100 / entry.total)) + '%';
+      meter.hidden = entry.terminal || entry.state === 'drive-confirm';
+      if (!meter.hidden) {
         meter.setAttribute('aria-label', title.textContent);
         if (entry.total > 0) {
           meter.max = entry.total;
           meter.value = entry.received;
+        } else {
+          meter.removeAttribute('max');
+          meter.removeAttribute('value');
         }
-        details.append(meter);
       }
-      row.append(details);
-      const command = (key, label) => button(copy[label], key + entry.id,
-        () => window.deck.action('download-' + key, entry.id));
-      if (!entry.terminal) {
-        if (entry.state === 'drive-confirm') row.append(command('confirm', 'driveConfirmInTab'));
-        else if (entry.state === 'progressing' && entry.kind !== 'youtube') row.append(command('pause', 'pause'));
-        else if (entry.canResume) row.append(command('resume', 'resumeDownload'));
-        row.append(command('cancel', 'cancel'));
-      } else if (entry.state === 'completed') row.append(command('reveal', 'showFile'));
-      else if (entry.url) row.append(command('retry', 'retry'));
+
+      const commands = new Map();
+      const command = (action, label, name = action + entry.id) => commands.set(name, [action, copy[label]]);
       if (entry.terminal) {
-        const remove = button(copy.removeDownload, 'remove-download-' + entry.id,
-          () => window.deck.action('download-remove', entry.id));
-        remove.setAttribute('aria-label', copy.removeDownloadEntry + ': ' + entry.name);
-        row.append(remove);
+        if (entry.state === 'completed') command('reveal', 'showFile');
+        else if (entry.url) command('retry', 'retry');
+        command('remove', 'removeDownload', 'remove-download-' + entry.id);
+      } else if (entry.state !== 'saving') {
+        if (entry.state === 'drive-confirm') command('confirm', 'driveConfirmInTab');
+        else if (['progressing', 'retrying'].includes(entry.state) && entry.kind !== 'youtube') command('pause', 'pause');
+        else if (entry.canResume) command('resume', 'resumeDownload');
+        command('cancel', 'cancel');
       }
-      items.append(row);
+      const buttons = new Map();
+      for (const control of [...row.children].slice(1)) {
+        const name = control.dataset.panelControl;
+        if (commands.has(name)) buttons.set(name, control);
+        else control.remove();
+      }
+      let previousButton = details;
+      for (const [name, [action, label]] of commands) {
+        const control = buttons.get(name) || button(label, name,
+          () => window.deck.action('download-' + action, entry.id));
+        if (label !== control.textContent) control.textContent = label;
+        if (action === 'remove') control.setAttribute('aria-label', copy.removeDownloadEntry + ' · ' + title.textContent);
+        if (previousButton.nextElementSibling !== control) row.insertBefore(control, previousButton.nextElementSibling);
+        previousButton = control;
+      }
+      rows.push(row);
     }
+    for (const row of existingRows.values()) row.remove();
+    let nextRow = items.firstElementChild;
+    for (const row of rows) {
+      if (row === nextRow) nextRow = nextRow.nextElementSibling;
+      else items.insertBefore(row, nextRow);
+    }
+    if (!rows.length) items.append(hint(copy.noDownloads));
   } else if (kind === 'videos') {
     const result = state.videoSearch;
     if (result?.pending) items.append(hint(copy.lookingForVideos));
@@ -717,7 +760,8 @@ function renderPanel() {
       const removals = items.querySelectorAll(removeSelector);
       next = removals[Math.min(previousRemoveIndex, removals.length - 1)];
     }
-    (next || available[0])?.focus();
+    const target = next || available[0];
+    if (target && target !== document.activeElement) target.focus();
   }
 }
 

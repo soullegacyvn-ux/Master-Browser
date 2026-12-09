@@ -2,32 +2,35 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const types = { mainFrame: 'main_frame', subFrame: 'sub_frame', xhr: 'xmlhttprequest', cspReport: 'csp_report' };
+let compiledFilters;
 
 function hostname(url) {
   try { return new URL(url).hostname; } catch { return ''; }
 }
 
-function createAdblock(browsing, { sourceURL }) {
-  let engine;
-  let Request;
+function loadFilters() {
+  if (compiledFilters) return compiledFilters;
   try {
-    const blocker = require('@ghostery/adblocker');
-    Request = blocker.Request;
+    const { FiltersEngine, Request } = require('@ghostery/adblocker');
     const rules = ['easylist.txt', 'easyprivacy.txt']
       .map((name) => fs.readFileSync(path.join(__dirname, 'filter-lists', name), 'utf8')).join('\n');
-    engine = blocker.FiltersEngine.parse(rules, { loadExtendedSelectors: false });
+    compiledFilters = { engine: FiltersEngine.parse(rules, { loadExtendedSelectors: false }), Request };
   } catch (error) {
     console.error('Could not start ad blocking:', error.message);
   }
+  return compiledFilters;
+}
 
+function createAdblock(browsing, { sourceURL }) {
+  // Only the bundled rules are reused. Each partition has its own request hook and source lookup.
+  const { engine, Request } = loadFilters() || {};
   if (engine) {
     browsing.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
       if (!details.webContentsId || details.resourceType === 'mainFrame') return callback({});
       try {
-        const top = sourceURL(details.webContentsId) || details.initiatorOrigin || details.referrer || '';
         const request = Request.fromRawDetails({
           url: details.url,
-          sourceUrl: details.initiatorOrigin || details.referrer || top,
+          sourceUrl: details.initiatorOrigin || details.referrer || sourceURL(details.webContentsId) || '',
           type: types[details.resourceType] || details.resourceType,
         });
         const result = engine.match(request);

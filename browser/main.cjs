@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, dialog, clipboard, powerMonitor, nativeTheme } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, protocol, session, shell, dialog, clipboard, powerMonitor, nativeTheme } = require('electron');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -11,9 +11,10 @@ const { createSteamKeyboard } = require('./steam-keyboard.cjs');
 const { webURL, resolveAddress, searchEngines } = require('./address.cjs');
 const { loadPreferences } = require('./preferences.cjs');
 const { createAdblock } = require('./adblock.cjs');
-const { createTabSession } = require('./tab-session.cjs');
+const { createTabSession, historyLimit, normalizeHistory, normalizeScroll } = require('./tab-session.cjs');
 const { enableGamescopeTouch, gamescopeRoot } = require('./gamescope-touch.cjs');
 const { createGamescopeLaunch } = require('./gamescope-launch.cjs');
+const { createHevcPlayback, registerHevcScheme } = require('./hevc-playback.cjs');
 
 const gaming = process.argv.includes('--gaming');
 const steamShortcut = gaming && process.argv.includes('--steam-shortcut');
@@ -26,9 +27,38 @@ const keyboardAssetRoot = 'https://release-assets.githubusercontent.com/github-p
 const controllerShortcuts = [[2, 'address'], [3, 'bookmarks'], [4, 'previous-tab'],
   [5, 'next-tab'], [8, 'tabs'], [9, 'address'], [11, 'new-tab']];
 app.enableSandbox();
+registerHevcScheme(protocol);
 let window;
 let deckyLaunch;
+let chromeReady = false;
 let pendingDeckyLaunch = process.argv.includes('--decky-launch');
+const launchResponses = new Set();
+
+function addLaunchResponse(argv) {
+  if (!gaming || !argv.includes('--decky-launch')) return;
+  const file = argv.find((argument) => argument.startsWith('--decky-ready='))?.slice('--decky-ready='.length);
+  if (!file) return;
+  const parent = path.dirname(file);
+  if (path.basename(file) !== 'ready' || path.dirname(parent) !== '/run/user/' + process.getuid() ||
+      !/^master-browser-launch-[a-z0-9_]+$/.test(path.basename(parent))) return;
+  launchResponses.add(file);
+}
+
+function showDeckyWindow() {
+  if (!pendingDeckyLaunch || !chromeReady || !deckyLaunch) return;
+  pendingDeckyLaunch = false;
+  const shown = deckyLaunch.show();
+  for (const file of launchResponses) {
+    try {
+      const directory = fs.lstatSync(path.dirname(file));
+      if (shown && directory.isDirectory() && directory.uid === process.getuid() && !(directory.mode & 0o077)) {
+        fs.writeFileSync(file, 'ready\n', { flag: 'wx', mode: 0o600 });
+      }
+    } catch {}
+  }
+  launchResponses.clear();
+}
+addLaunchResponse(process.argv);
 
 function isKeyboardTransfer(entry) {
   return entry.companion === 'master-keyboard' ||
@@ -107,6 +137,8 @@ function createWindow() {
   const tabSession = createTabSession(app.getPath('userData'));
   const tabs = [];
   let active;
+  const hevc = createHevcPlayback(ipcMain, (page) => active?.view.webContents === page && active.view.getVisible());
+  hevc.install(browsing);
   let fullscreenTab;
   let lastNormalTab;
   let saveTabsTimer;
@@ -156,6 +188,7 @@ function createWindow() {
   function createPrivateSession() {
     const browser = session.fromPartition('deck-browser-private-' + randomUUID(), { cache: false });
     configurePagePermissions(browser);
+    hevc.install(browser);
     return {
       browser,
       adblock: createAdblock(browser, {
@@ -173,13 +206,16 @@ function createWindow() {
   let controllerState = null;
   let keyboardVisible = false;
   let steamKeyboardOpen = false;
+  let keyboardTimer;
   let textTarget;
   let inputSurface = 'chrome';
   let restoreSurface;
   let panelReturnTo;
 
   function broadcastInput(contents) {
-    if (!contents.isDestroyed()) contents.send('deck-input', controllerState, keyboardVisible);
+    if (contents && !contents.isDestroyed() && !contents.isCrashed()) {
+      contents.send('deck-input', controllerState, keyboardVisible);
+    }
   }
 
   function broadcast() {
@@ -188,14 +224,20 @@ function createWindow() {
   }
 
   function refreshKeyboard() {
+    clearTimeout(keyboardTimer);
+    if (closing) return;
     const state = steamKeyboard?.state();
+    const cadence = state ? 100 : !stopKeyboardWatch && window.isFocused() ? 250 : 0;
+    keyboardTimer = cadence ? setTimeout(refreshKeyboard, cadence) : undefined;
     const open = state === 'open';
     if (steamKeyboardOpen !== open) {
       steamKeyboardOpen = open;
       deckyLaunch?.restoreAfterKeyboardChange();
       resize();
-      if (open && textTarget && textTarget.contents === active?.view.webContents && !textTarget.frame.isDestroyed()) {
-        textTarget.frame.send('scroll-text-into-view');
+      if (open) {
+        const page = active?.view.getVisible() && active.view.webContents;
+        const frame = page && textTarget?.contents === page ? textTarget.frame : page?.focusedFrame;
+        if (frame && !frame.isDestroyed()) frame.send('scroll-text-into-view');
       }
       update();
     }
@@ -207,7 +249,7 @@ function createWindow() {
     }
   }
 
-  const keyboardTimer = steamKeyboard && setInterval(refreshKeyboard, 100);
+  const stopKeyboardWatch = steamKeyboard?.watchVisibility(refreshKeyboard);
   const preferencesTimer = setInterval(() => {
     if (preferences.refreshSettings()) applyPreferences();
   }, 500);
@@ -233,24 +275,22 @@ function createWindow() {
   }
   function resize() {
     const { width, height } = window.getContentBounds();
-    if (active && active === fullscreenTab) {
-      active.view.setBounds({ x: 0, y: 0, width, height });
-      return;
-    }
-    const available = Math.max(0, height - chromeHeight);
+    const pageFullscreen = active && active === fullscreenTab;
+    const available = Math.max(0, height - (pageFullscreen ? 0 : chromeHeight));
     const reserved = steamKeyboardOpen ? Math.min(keyboardHeight, Math.max(0, available - 40)) : 0;
-    const y = preferences.read().toolbarPosition === 'top' ? chromeHeight : 0;
+    const y = !pageFullscreen && preferences.read().toolbarPosition === 'top' ? chromeHeight : 0;
     active?.view.setBounds({ x: 0, y, width, height: available - reserved });
   }
 
   function saveTabs() {
     clearTimeout(saveTabsTimer);
     saveTabsTimer = undefined;
-    const normalTabs = tabs.filter((tab) => !tab.privacy && !tab.driveOpener);
+    const normalTabs = tabs.filter((tab) => !tab.privacy && !tab.driveOpener && !tab.popupOpener);
     tabSession.save({
-      index: Math.max(0, normalTabs.indexOf(active?.privacy ? lastNormalTab : active?.driveOpener || active)),
+      index: Math.max(0, normalTabs.indexOf(active?.privacy ? lastNormalTab : active?.driveOpener || active?.popupOpener || active)),
       tabs: normalTabs.map((tab) => ({
         url: tab.rememberedURL || null, title: tab.rememberedTitle || '', showPage: tab.showPage,
+        navigation: tab.restoredNavigation || tab.navigation, scroll: tab.scroll,
       })),
     });
   }
@@ -262,9 +302,10 @@ function createWindow() {
   }
 
   function update() {
-    if (closing || !active || chrome.isDestroyed()) return;
+    if (closing || !active || chrome.isDestroyed() || chrome.isCrashed()) return;
     const page = active.view.webContents;
-    const url = webURL(page.getURL()) || active.pendingURL || '';
+    if (!page || page.isDestroyed()) return;
+    const url = webURL(page.getURL()) || active.pendingURL || (active.crashed && active.rememberedURL) || '';
     const { engine, bookmarks } = preferences.read();
     const manager = downloadsFor();
     const transfers = manager.list();
@@ -281,13 +322,14 @@ function createWindow() {
       forward: page.navigationHistory.canGoForward(),
       loading: page.isLoading(),
       failure: active.failure,
+      crashed: active.crashed === true,
       visible: active.view.getVisible(),
       panel,
       engine,
       bookmarks,
       activeId: active.id,
       tabs: tabs.map(({ id, view, preview, pendingURL, rememberedTitle, privacy }) => ({
-        id, title: view.webContents.getTitle() || rememberedTitle, url: webURL(view.webContents.getURL()) || pendingURL || '',
+        id, title: view.webContents?.getTitle() || rememberedTitle, url: webURL(view.webContents?.getURL()) || pendingURL || '',
         preview: panel === 'tabs' ? preview : undefined, private: !!privacy,
       })),
       private: !!active.privacy,
@@ -328,6 +370,7 @@ function createWindow() {
     inputSurface = surface;
     if (!window.isFocused()) return;
     const target = surface === 'page' ? active.view.webContents : chrome;
+    if (!target || target.isDestroyed() || target.isCrashed()) return;
     target.focus();
     if (surface === 'chrome' && restoreChrome) chrome.send('restore-chrome-focus');
   }
@@ -347,12 +390,12 @@ function createWindow() {
     if (!fullscreenTab) return;
     const page = fullscreenTab.view.webContents;
     fullscreenTab = undefined;
-    if (!page.isDestroyed()) page.send('exit-page-fullscreen');
+    if (page && !page.isDestroyed() && !page.isCrashed()) page.send('exit-page-fullscreen');
     resize();
   }
 
   function showActive(focus = true) {
-    const visible = active.showPage && !panel;
+    const visible = active.showPage && !panel && !active.crashed;
     if (panel) panelReturnTo ??= inputSurface;
     else panelReturnTo = undefined;
     if (!visible || fullscreenTab !== active) leavePageFullscreen();
@@ -360,9 +403,20 @@ function createWindow() {
     syncPageControls(active);
     resize();
     if (visible && active.pendingURL) {
-      const url = active.pendingURL;
-      active.pendingURL = undefined;
-      active.view.webContents.loadURL(url).catch(() => {});
+      const tab = active;
+      const page = tab.view.webContents;
+      const url = tab.pendingURL;
+      tab.pendingURL = undefined;
+      if (tab.restoredNavigation) {
+        const navigation = tab.restoredNavigation;
+        tab.restoredNavigation = undefined;
+        tab.navigation = navigation;
+        void page.navigationHistory.restore(navigation).catch(() => {
+          if (tabs.includes(tab) && !page.isDestroyed() && tab.rememberedURL === url && !page.getURL()) {
+            void page.loadURL(url).catch(() => {});
+          }
+        });
+      } else void page.loadURL(url).catch(() => {});
     }
     saveTabsSoon();
     if (focus) focusInput(visible ? 'page' : 'chrome');
@@ -401,7 +455,7 @@ function createWindow() {
       syncPageControls(active);
     }
     active = tab;
-    if (!tab.privacy && !tab.driveOpener) lastNormalTab = tab;
+    if (!tab.privacy && !tab.driveOpener && !tab.popupOpener) lastNormalTab = tab;
     if (!keepPanel) panel = null;
     broadcastInput(tab.view.webContents);
     showActive();
@@ -411,14 +465,31 @@ function createWindow() {
     if (!url || closing || !tabs.includes(tab)) return;
     if (tab === active) resetText();
     tab.failure = '';
+    tab.crashed = false;
     tab.preview = undefined;
     tab.pendingURL = undefined;
+    tab.restoredNavigation = undefined;
+    tab.restoreScroll = undefined;
+    tab.scroll = undefined;
     tab.rememberedTitle = '';
     tab.rememberedURL = url;
     tab.showPage = true;
     tab.view.webContents.loadURL(url).catch(() => {});
     if (tab === active) showActive();
     else update();
+  }
+
+  function rememberHistory(tab, url) {
+    if (tab.privacy || tab.driveOpener || tab.popupOpener || !url) return;
+    const history = tab.view.webContents.navigationHistory;
+    const index = history.getActiveIndex();
+    if (index < 0) return;
+    const start = Math.max(0, Math.min(index - Math.floor(historyLimit * 0.75), history.length() - historyLimit));
+    const entries = [];
+    for (let offset = start; offset < Math.min(history.length(), start + historyLimit); offset += 1) {
+      entries.push(history.getEntryAtIndex(offset));
+    }
+    tab.navigation = normalizeHistory({ index: index - start, entries }, url);
   }
 
   function closeTab(tab) {
@@ -434,10 +505,12 @@ function createWindow() {
     window.contentView.removeChildView(tab.view);
     if (wasActive) {
       active = undefined;
-      if (tabs.length) activate(tabs[Math.min(index, tabs.length - 1)], { keepPanel: true });
+      if (tabs.includes(tab.popupOpener)) activate(tab.popupOpener, { keepPanel: true });
+      else if (tabs.length) activate(tabs[Math.min(index, tabs.length - 1)], { keepPanel: true });
       else createTab(null, true, true);
     }
-    tab.view.webContents.close();
+    const page = tab.view.webContents;
+    if (page && !page.isDestroyed()) page.close();
     if (tab.privacy && !tabs.some((entry) => entry.privacy === tab.privacy)) {
       tab.privacy.adblock.close();
       tab.privacy.downloads.close();
@@ -489,7 +562,7 @@ function createWindow() {
 
   function syncPageControls(tab) {
     const page = tab.view.webContents;
-    if (page.isDestroyed()) return;
+    if (!page || page.isDestroyed() || page.isCrashed()) return;
     const url = page.getURL();
     const visible = tab === active && tab.view.getVisible();
     const settings = preferences.read();
@@ -695,6 +768,7 @@ function createWindow() {
           break;
         }
         if (panel) dismissPanel();
+        else if (active.crashed) action('reload');
         else {
           if (webURL(page.getURL()) || active.pendingURL || page.isLoading()) active.showPage = true;
           showActive();
@@ -885,7 +959,15 @@ function createWindow() {
         }
         break;
       case 'reload':
-        if (page.isLoading()) page.stop();
+        if (active.crashed && active.rememberedURL) {
+          active.crashed = false;
+          active.failure = '';
+          active.showPage = true;
+          panel = null;
+          if (webURL(page.getURL())) page.reload();
+          else navigate(active, active.rememberedURL);
+          showActive();
+        } else if (page.isLoading()) page.stop();
         else if (webURL(page.getURL()) || active.failure) page.reload();
         break;
       case 'home':
@@ -953,13 +1035,18 @@ function createWindow() {
   }
 
   function onTextFocus(event, rect, multiline, screenOrigin) {
-    if (!steamKeyboard || !active || !window.isFocused() || keyboardVisible) return;
+    if (!steamKeyboard || !active || !window.isFocused() || (keyboardVisible && !steamKeyboardOpen)) return;
     const { sender: contents, senderFrame: frame } = event;
     const fromChrome = contents === chrome;
     if (!frame || !contents.isFocused()) return;
     if (fromChrome ? frame !== chrome.mainFrame :
       contents !== active.view.webContents || !active.view.getVisible() || frame !== contents.focusedFrame) return;
     if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite)) return;
+    if (steamKeyboardOpen) {
+      textTarget = { contents, frame };
+      frame.send('scroll-text-into-view');
+      return;
+    }
     const bounds = window.getContentBounds();
     const area = fromChrome ? { x: 0, y: 0, width: bounds.width, height: bounds.height } : active.view.getBounds();
     const areaX = bounds.x + area.x;
@@ -992,11 +1079,12 @@ function createWindow() {
     }
   }
 
-  function createTab(url = null, foreground = true, keepPanel = false, restored = null, privacy = active?.privacy, drive) {
+  function createTab(url = null, foreground = true, keepPanel = false, restored = null, privacy = active?.privacy, drive, popup) {
+    const popupOptions = popup?.options || drive?.options;
     const view = new WebContentsView({
-      ...drive?.options,
+      ...popupOptions,
       webPreferences: {
-        ...drive?.options?.webPreferences,
+        ...popupOptions?.webPreferences,
         ...webPreferences,
         // This only runs our isolated, sandboxed preload in frames so it can report a user-focused field.
         nodeIntegrationInSubFrames: !!steamKeyboard,
@@ -1004,11 +1092,14 @@ function createWindow() {
       },
     });
     const tab = {
-      id: ++nextId, view, privacy, showPage: !!drive || restored?.showPage || false, failure: '', blockedPopups: 0,
+      id: ++nextId, view, privacy, showPage: !!(drive || popup || restored?.showPage), failure: '', blockedPopups: 0,
       driveOpener: drive?.opener,
+      popupOpener: popup?.opener,
       pendingURL: restored?.url, rememberedURL: restored?.url, rememberedTitle: restored?.title,
+      restoredNavigation: restored?.navigation, restoreScroll: restored?.scroll, scroll: restored?.scroll,
     };
     const page = view.webContents;
+    if (!drive) hevc.track(page);
     tabs.push(tab);
     view.setVisible(false);
     view.setBackgroundColor('#ffffff');
@@ -1085,6 +1176,9 @@ function createWindow() {
       syncPageControls(tab);
       (privacy?.adblock || adblock).decorate(page);
     });
+    if (popup) page.once('destroyed', () => setImmediate(() => {
+      if (!closing) closeTab(tab);
+    }));
     for (const event of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
       page.on(event, (navigation, url) => {
         const target = navigation.url ?? url;
@@ -1097,7 +1191,9 @@ function createWindow() {
             retryAddress = driveRetryAddress(target, source);
             manager.updateDrive(page, undefined, retryAddress);
           }
-        } else if (!webURL(target)) navigation.preventDefault();
+        } else if (!webURL(target) && !(popup && target === 'about:blank' && !tab.rememberedURL)) {
+          navigation.preventDefault();
+        }
       });
     }
     page.setWindowOpenHandler(({ url }) => {
@@ -1107,16 +1203,20 @@ function createWindow() {
       const driveDownload = !drive && site?.protocol === 'https:' && !site.port &&
         (site.hostname === 'drive.google.com' || site.hostname === 'docs.google.com') &&
         (url === 'about:blank' ? age < 1500 : age < 30_000 && isDriveDownload(url));
-      if (!driveDownload) {
+      const clickedPopup = !drive && !!opener && tab === active && view.getVisible() && window.isFocused() &&
+        Date.now() - (tab.lastActivation || 0) < 850 && (url === 'about:blank' || !!webURL(url));
+      if (!driveDownload && !clickedPopup) {
         tab.blockedPopups += 1;
         if (tab === active) update();
         return { action: 'deny' };
       }
       tab.lastGesture = 0;
+      tab.lastActivation = 0;
       return {
         action: 'allow',
         createWindow: (options) => createTab(null, tab === active, false, null, tab.privacy,
-          { opener: tab, options, target: url }).view.webContents,
+          driveDownload ? { opener: tab, options, target: url } : undefined,
+          driveDownload ? undefined : { opener: tab, options }).view.webContents,
       };
     });
     page.on('did-start-loading', () => {
@@ -1124,6 +1224,9 @@ function createWindow() {
       if (textTarget?.contents === page) resetText();
       tab.failure = '';
       update();
+    });
+    page.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument) tab.lastActivation = 0;
     });
     page.on('did-navigate', (_event, url, status) => {
       if (drive && isDriveDownload(url)) {
@@ -1133,7 +1236,13 @@ function createWindow() {
       }
       tab.preview = undefined;
       tab.blockedPopups = 0;
-        if (webURL(url)) tab.rememberedURL = webURL(url);
+      const address = webURL(url);
+      if (address) {
+        if (tab.rememberedURL !== address || !tab.restoreScroll) tab.scroll = undefined;
+        if (tab.rememberedURL !== address) tab.restoreScroll = undefined;
+        tab.rememberedURL = address;
+        rememberHistory(tab, address);
+      }
       saveTabsSoon();
       if (tab === active && panel === 'videos') {
         videoSearch = undefined;
@@ -1145,10 +1254,29 @@ function createWindow() {
     if (drive) {
       page.on('did-finish-load', inspectDrivePage);
       page.on('render-process-gone', () => driveFailed('drive-network'));
+    } else {
+      page.on('render-process-gone', () => {
+        if (closing || !tabs.includes(tab)) return;
+        tab.crashed = true;
+        tab.failure = 'tabCrash';
+        tab.preview = undefined;
+        if (tab === active) {
+          resetText();
+          showActive();
+        } else update();
+      });
+      page.on('did-finish-load', () => {
+        const position = tab.restoreScroll;
+        tab.restoreScroll = undefined;
+        if (position && tab.rememberedURL === webURL(page.getURL())) {
+          void page.executeJavaScript('scrollTo(' + position.join(',') + ')').catch(() => {});
+        }
+      });
     }
     page.on('did-navigate-in-page', (_event, url, mainFrame) => {
       if (mainFrame && webURL(url)) {
         tab.rememberedURL = webURL(url);
+        rememberHistory(tab, tab.rememberedURL);
         syncPageControls(tab);
         saveTabsSoon();
       }
@@ -1193,8 +1321,18 @@ function createWindow() {
     }
   }
 
-  function onPageGesture(event) {
-    if (event.sender === active?.view.webContents && active.view.getVisible()) active.lastGesture = Date.now();
+  function onPageGesture(event, kind) {
+    if (event.sender !== active?.view.webContents || !active.view.getVisible()) return;
+    active.lastGesture = Date.now();
+    if (kind === 'activate') active.lastActivation = active.lastGesture;
+  }
+
+  function onPageScroll(event, url, position) {
+    const tab = tabs.find((entry) => entry.view.webContents === event.sender);
+    if (!tab || tab.privacy || tab.driveOpener || tab.popupOpener || !url ||
+        url !== tab.rememberedURL || url !== event.sender.getURL()) return;
+    tab.scroll = normalizeScroll(position);
+    saveTabsSoon();
   }
 
   async function onVideoButton(event, source) {
@@ -1227,6 +1365,7 @@ function createWindow() {
   const ipcListeners = Object.entries({
     'video-button-click': onVideoButton,
     'page-gesture': onPageGesture,
+    'page-scroll': onPageScroll,
     'user-link': onUserLink,
     'browser-action': onAction,
     'page-pointer': onPointer,
@@ -1239,6 +1378,8 @@ function createWindow() {
   function onWindowFocus() {
     setImmediate(() => {
       if (closing) return;
+      if (window.isFocused()) steamKeyboard?.markFocused();
+      if (steamKeyboard) refreshKeyboard();
       restoreInputFocus();
       update();
     });
@@ -1265,20 +1406,25 @@ function createWindow() {
     void browsing.cookies.flushStore().catch(() => {});
   });
   window.on('closed', () => {
+    closing = true;
     for (const [channel, listener] of ipcListeners) ipcMain.removeListener(channel, listener);
-    clearInterval(keyboardTimer);
+    clearTimeout(keyboardTimer);
+    stopKeyboardWatch?.();
+    steamKeyboard?.close();
     clearInterval(preferencesTimer);
     powerMonitor.removeListener('resume', onResume);
     controller?.kill();
-    closing = true;
     clearTimeout(saveTabsTimer);
     adblock.close();
     downloads.close();
+    hevc.dispose?.();
     for (const privacy of new Set(tabs.map((tab) => tab.privacy).filter(Boolean))) {
       privacy.adblock.close();
       privacy.downloads.close();
     }
-    for (const tab of tabs) tab.view.webContents.close();
+    for (const tab of tabs) tab.view.webContents?.close();
+    chromeReady = false;
+    deckyLaunch = undefined;
     window = null;
   });
 
@@ -1287,16 +1433,32 @@ function createWindow() {
     for (const tab of restore.tabs) createTab(null, false, false, tab);
     activate(tabs[restore.index]);
   } else createTab();
-  chrome.once('did-finish-load', update);
-  window.loadFile('index.html');
   const browserWindow = window;
+  let chromeRecovery = 0;
+  chrome.on('render-process-gone', async () => {
+    if (closing || browserWindow.isDestroyed()) return;
+    chromeReady = false;
+    if (Date.now() - chromeRecovery < 10_000) {
+      const { response } = await dialog.showMessageBox(browserWindow, {
+        type: 'error', message: 'Master Browser controls stopped responding.',
+        buttons: ['Reload controls', 'Close browser'], cancelId: 1,
+      }).catch(() => ({ response: 1 }));
+      if (browserWindow.isDestroyed()) return;
+      if (response === 1) { browserWindow.close(); return; }
+    }
+    chromeRecovery = Date.now();
+    void browserWindow.loadFile(path.join(__dirname, 'index.html')).catch(() => {});
+  });
+  chrome.on('did-finish-load', () => {
+    chromeReady = true;
+    showDeckyWindow();
+    update();
+  });
+  void browserWindow.loadFile(path.join(__dirname, 'index.html')).catch(() => {});
   if (gaming) void gamescopeRoot().then((root) => {
     if (!root || browserWindow.isDestroyed()) return;
     deckyLaunch = createGamescopeLaunch(browserWindow, root);
-    if (pendingDeckyLaunch) {
-      pendingDeckyLaunch = false;
-      deckyLaunch.show();
-    }
+    showDeckyWindow();
     update();
     return enableGamescopeTouch(browserWindow, root);
   }).catch(() => {});
@@ -1305,8 +1467,9 @@ function createWindow() {
 if (app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, arguments_) => {
     if (arguments_.includes('--decky-launch') && gaming) {
-      if (deckyLaunch) deckyLaunch.show();
-      else pendingDeckyLaunch = true;
+      addLaunchResponse(arguments_);
+      pendingDeckyLaunch = true;
+      showDeckyWindow();
       return;
     }
     if (window?.isMinimized()) window.restore();

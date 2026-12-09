@@ -48,21 +48,37 @@ async function enableGamescopeTouch(window, rootDisplay) {
   const windowId = window.getNativeWindowHandle().readUInt32LE();
   const state = {};
   let ownPreviousMode;
-  let writing = false;
-  let stopped = false;
   const watcher = spawn('/usr/bin/xprop', ['-display', rootDisplay, '-root', '-spy', focusProperty, touchProperty],
     { stdio: ['ignore', 'pipe', 'ignore'] });
   watcher.on('error', () => {});
 
-  function refresh() {
-    if (stopped || writing || !window.isFocused() || state[focusProperty] !== windowId) return;
-    const mode = state[touchProperty];
-    if (!Number.isInteger(mode) || mode === passthrough) return;
-    writing = true;
-    execFile('/usr/bin/xprop', setModeArgs(rootDisplay, passthrough), { timeout: 500 }, (error) => {
-      if (!error) ownPreviousMode = mode;
-      writing = false;
-    });
+  function refresh(releasing = false) {
+    const focused = !releasing && window.isFocused();
+    const wantsTouch = focused && state[focusProperty] === windowId;
+    if (wantsTouch ? !Number.isInteger(state[touchProperty]) || state[touchProperty] === passthrough
+      : ownPreviousMode === undefined) return;
+
+    // Recheck the live root only on a transition. The spy can lag behind app switches.
+    try {
+      const live = properties(execFileSync('/usr/bin/xprop',
+        ['-display', rootDisplay, '-root', focusProperty, touchProperty], { timeout: 400, encoding: 'utf8' }));
+      Object.assign(state, live);
+      const mode = live[touchProperty];
+      if (!Number.isInteger(mode)) return;
+      if (focused && live[focusProperty] === windowId) {
+        if (mode === passthrough) return;
+        ownPreviousMode = undefined;
+        execFileSync('/usr/bin/xprop', setModeArgs(rootDisplay, passthrough), { timeout: 400 });
+        ownPreviousMode = mode;
+        state[touchProperty] = passthrough;
+      } else if (ownPreviousMode !== undefined) {
+        if (mode === passthrough) {
+          execFileSync('/usr/bin/xprop', setModeArgs(rootDisplay, ownPreviousMode), { timeout: 400 });
+          state[touchProperty] = ownPreviousMode;
+        }
+        ownPreviousMode = undefined;
+      }
+    } catch {}
   }
 
   const lines = createInterface({ input: watcher.stdout });
@@ -70,18 +86,13 @@ async function enableGamescopeTouch(window, rootDisplay) {
     Object.assign(state, properties(line));
     refresh();
   });
-  window.on('focus', refresh);
+  window.on('focus', () => refresh());
+  window.on('blur', () => refresh(true));
+  window.on('hide', () => refresh(true));
   window.on('close', () => {
-    stopped = true;
+    lines.close();
     watcher.kill();
-    if (ownPreviousMode === undefined) return;
-    try {
-      const live = properties(execFileSync('/usr/bin/xprop',
-        ['-display', rootDisplay, '-root', focusProperty, touchProperty], { timeout: 400, encoding: 'utf8' }));
-      if (live[focusProperty] === windowId && live[touchProperty] === passthrough) {
-        execFileSync('/usr/bin/xprop', setModeArgs(rootDisplay, ownPreviousMode), { timeout: 400 });
-      }
-    } catch {}
+    refresh(true);
   });
 }
 

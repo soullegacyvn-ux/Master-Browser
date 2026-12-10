@@ -4,7 +4,9 @@ const homeAddress = document.querySelector('#home-address');
 const toolbarAddress = document.querySelector('#toolbar-address');
 const toolbarStatus = document.querySelector('#toolbar-status');
 const navigation = document.querySelector('#browser-navigation');
+const bookmarksBar = document.querySelector('#bookmarks-bar');
 const bookmarkLinks = document.querySelector('#bookmark-links');
+const homeBookmarks = document.querySelector('#home-bookmarks');
 const downloadSpeedUpgrade = document.querySelector('#download-speed-upgrade');
 const premiumIndicator = document.querySelector('#premium-indicator');
 const status = document.querySelector('#status');
@@ -45,7 +47,7 @@ const translations = {
     resume: 'Resume page', tabCrash: 'This tab stopped responding. Reload to reopen it.',
     pointer: 'Pointer', scroll: 'Scroll', select: 'Select',
     done: 'Done',
-    searchWeb: 'Search the web', tabs: 'Tabs', allTabs: 'All tabs', bookmarks: 'Bookmarks', settings: 'Settings', newTab: 'New tab',
+    tabs: 'Tabs', allTabs: 'All tabs', bookmarks: 'Bookmarks', settings: 'Settings', newTab: 'New tab',
     bookmarkBar: 'Bookmarks bar',
     closeTab: 'Close tab', saveBookmark: 'Save current page', removeBookmark: 'Remove bookmark',
     emptyBookmarks: 'Save a page to open it here.', searchEngine: 'Search engine',
@@ -129,7 +131,7 @@ const translations = {
     resume: 'Quay lại trang', tabCrash: 'Tab này đã ngừng phản hồi. Tải lại để mở lại.',
     pointer: 'Con trỏ', scroll: 'Cuộn', select: 'Chọn',
     done: 'Xong',
-    searchWeb: 'Tìm trên web', tabs: 'Tab', allTabs: 'Tất cả tab', bookmarks: 'Dấu trang', settings: 'Cài đặt', newTab: 'Tab mới',
+    tabs: 'Tab', allTabs: 'Tất cả tab', bookmarks: 'Dấu trang', settings: 'Cài đặt', newTab: 'Tab mới',
     bookmarkBar: 'Thanh dấu trang',
     closeTab: 'Đóng tab', saveBookmark: 'Lưu trang hiện tại', removeBookmark: 'Xóa dấu trang',
     emptyBookmarks: 'Lưu một trang để mở lại tại đây.', searchEngine: 'Công cụ tìm kiếm',
@@ -209,7 +211,7 @@ function renderBookmarkBar(bookmarks) {
   const signature = JSON.stringify(bookmarks);
   if (signature === bookmarkSignature) return;
   bookmarkSignature = signature;
-  bookmarkLinks.replaceChildren(...bookmarks.map(({ url, title }) => {
+  function bookmarkButton({ url, title }) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'tool-button';
@@ -217,8 +219,20 @@ function renderBookmarkBar(bookmarks) {
     button.title = url;
     button.addEventListener('click', () => window.deck.action('open', url));
     return button;
-  }));
+  }
+  bookmarkLinks.replaceChildren(...bookmarks.map(bookmarkButton));
+  homeBookmarks.replaceChildren(...bookmarks.slice(0, 6).map(bookmarkButton));
 }
+
+const browserHeader = document.querySelector('body > header');
+let measuredHeader = 0;
+new ResizeObserver(() => {
+  const height = Math.round(browserHeader.getBoundingClientRect().height);
+  if (!height || height === measuredHeader) return;
+  measuredHeader = height;
+  document.body.style.setProperty('--header-height', height + 'px');
+  window.deck.chromeLayout(height);
+}).observe(browserHeader);
 
 function updateStatus() {
   const copy = translations[currentLanguage];
@@ -245,6 +259,7 @@ function updateStatus() {
     downloadCount ? copy.activeDownloads.replace('{count}', downloadCount) : copy.downloads);
   downloadSpeedUpgrade.hidden = !currentState?.standardDownloadActive ||
     currentState.panel === 'downloads' || currentState.panel === 'premium';
+  bookmarksBar.hidden = !(!downloadSpeedUpgrade.hidden || currentState?.visible && currentState.bookmarks.length > 0);
   premiumIndicator.hidden = !currentState?.premium;
   const premiumLabel = currentState?.premiumAccess === 'trial' ? copy.premiumTrial : copy.premiumActive;
   premiumIndicator.setAttribute('aria-label', 'PRO · ' + premiumLabel);
@@ -347,7 +362,7 @@ window.deck.onPanel(() => {
 });
 window.deck.onChromeFocusRestore(() => {
   const focused = document.activeElement;
-  const usable = (control) => control?.isConnected && !control.disabled && !control.closest('[hidden]');
+  const usable = (control) => control?.isConnected && !control.disabled && control.getClientRects().length > 0;
   if (currentState?.panel) {
     if (!browserPanel.contains(focused) || !usable(focused)) focusPanel();
   } else if (focused === document.body || !usable(focused)) {
@@ -362,8 +377,8 @@ address.addEventListener('keydown', (event) => {
 window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
   const focused = document.activeElement;
   const scope = currentState?.panel ? document.querySelector('#browser-panel') : document;
-  const controls = [...scope.querySelectorAll('button:enabled, input, select')]
-    .filter((control) => !control.closest('[hidden]'));
+  const controls = [...scope.querySelectorAll(':is(button, input, select):enabled')]
+    .filter((control) => control.getClientRects().length > 0);
   if (cancel) {
     window.deck.action('page');
   } else if (accept && focused === address) {
@@ -392,23 +407,22 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
     const target = groups[Math.max(0, Math.min(groups.length - 1, row + Number(down) - Number(up)))];
     target[Math.max(0, Math.min(target.length - 1, column + Number(right) - Number(left)))]?.focus();
   } else if ((up || down) && controls.includes(focused)) {
-    const rows = [
-      controls.filter((control) => control.closest('.tab-strip')),
-      controls.filter((control) => control.closest('nav')),
-      controls.filter((control) => control.closest('#bookmarks-bar')),
-      controls.filter((control) => control.closest('#home-address')),
-      controls.filter((control) => control === resume || control === keyboardDownload),
-    ].filter((row) => row.length);
-    const row = rows.findIndex((controlsInRow) => controlsInRow.includes(focused));
-    const center = (control) => {
-      const { x, width } = control.getBoundingClientRect();
-      return x + width / 2;
-    };
+    const positions = controls.map((control) => {
+      const { x, y, width, height } = control.getBoundingClientRect();
+      return { control, x: x + width / 2, y: y + height / 2 };
+    }).sort((a, b) => a.y - b.y || a.x - b.x);
+    const rows = [];
+    for (const position of positions) {
+      const row = rows.at(-1);
+      if (row && position.y - row[0].y <= 12) row.push(position);
+      else rows.push([position]);
+    }
+    const row = rows.findIndex((items) => items.some(({ control }) => control === focused));
     const target = rows[row + (up ? -1 : 1)];
     if (row >= 0 && target) {
-      const x = center(focused);
-      target.reduce((nearest, control) =>
-        Math.abs(center(nearest) - x) <= Math.abs(center(control) - x) ? nearest : control).focus();
+      const { x } = positions.find(({ control }) => control === focused);
+      target.reduce((nearest, item) =>
+        Math.abs(nearest.x - x) <= Math.abs(item.x - x) ? nearest : item).control.focus();
     }
   } else if (left || right || up || down || accept) {
     const index = controls.indexOf(focused);
@@ -429,8 +443,8 @@ function renderPanel() {
   panel.hidden = !kind;
   panel.dataset.kind = kind || '';
   home.hidden = !!kind || !!state?.visible;
-  navigation.hidden = !state?.visible;
-  document.body.dataset.navigation = navigation.hidden ? 'hidden' : 'shown';
+  navigation.hidden = false;
+  document.body.dataset.navigation = state?.visible ? 'shown' : 'hidden';
   const addressSlot = home.hidden ? toolbarAddress : homeAddress;
   if (addressDock.parentElement !== addressSlot) addressSlot.append(addressDock);
   const statusSlot = kind ? panelStatus : home.hidden ? toolbarStatus : addressDock;

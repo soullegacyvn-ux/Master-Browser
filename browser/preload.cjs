@@ -404,6 +404,7 @@ if (contextMenu && process.isMainFrame) {
 } else if (chrome && process.isMainFrame) {
   contextBridge.exposeInMainWorld('deck', {
     action,
+    chromeLayout: (height) => ipcRenderer.send('chrome-layout', height),
     showSteamKeyboard: () => showKeyboard(),
     onPad: (callback) => { padCallbacks.add(callback); },
     onState: (callback) => ipcRenderer.on('browser-state', (_event, state) => callback(state)),

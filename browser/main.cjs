@@ -19,7 +19,7 @@ const { createHevcPlayback, registerHevcScheme } = require('./hevc-playback.cjs'
 
 const gaming = process.argv.includes('--gaming');
 const steamShortcut = gaming && process.argv.includes('--steam-shortcut');
-const chromeHeight = 172;
+const defaultChromeHeight = 106;
 const keyboardHeight = 288;
 const driveConnectionTimeout = 30_000;
 const keyboardReleaseAPI = 'https://api.github.com/repos/soullegacyvn-ux/Master-Keyboard/releases/latest';
@@ -214,6 +214,7 @@ function createWindow() {
   let menuView;
   let menuReady;
   let menuIdle;
+  let chromeHeight = defaultChromeHeight;
 
   function broadcastInput(contents) {
     if (contents && !contents.isDestroyed() && !contents.isCrashed()) {
@@ -299,6 +300,13 @@ function createWindow() {
     dismissPageMenu();
     active.view.setBounds({ x: 0, y, width, height: pageHeight });
     sendPointerLayout();
+  }
+
+  function onChromeLayout(event, height) {
+    if (event.sender !== chrome || !Number.isInteger(height) || height < 44 || height > 224 ||
+        height === chromeHeight) return;
+    chromeHeight = height;
+    resize();
   }
 
   function sendPointerLayout() {
@@ -1738,6 +1746,7 @@ function createWindow() {
     'user-link': onUserLink,
     'browser-action': onAction,
     'page-pointer': onPointer,
+    'chrome-layout': onChromeLayout,
     'pointer-handoff': handOffPointer,
     'page-context-menu-action': onPageMenuAction,
   }).map(([channel, listener]) => [channel, (event, ...args) => {

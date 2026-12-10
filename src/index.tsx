@@ -206,11 +206,12 @@ async function openBrowser() {
 }
 
 function BrowserIcon() {
+  const mark = 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM7.8 15.8V8.2L12 12.7l4.2-4.5v7.6';
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9.5" />
-      <path d="M7.8 15.8V8.2L12 12.7l4.2-4.5v7.6" />
+    <svg width="18" height="18" viewBox="0 0 24 24" strokeLinecap="round" strokeLinejoin="round"
+      style={{ background: 'transparent' }} aria-hidden="true">
+      <path d={mark} style={{ fill: 'none', stroke: '#15191f', strokeWidth: 3.5 }} />
+      <path d={mark} style={{ fill: 'none', stroke: '#eef2f7', strokeWidth: 1.7 }} />
     </svg>
   );
 }

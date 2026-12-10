@@ -314,6 +314,15 @@ function keyboardVisibleForApp(store: any, appId: number | undefined) {
   );
 }
 
+const steamTextRoutes = ['/store', '/steamweb', '/externalweb', '/gameapiosk'];
+
+function steamOwnsTextInput(store: any, main: any, browserApp: number) {
+  if (steamTextRoutes.some((route) => main.BRouteMatch?.(route))) return true;
+  const focusedWindow = browserApp ? store.ActiveWindowInstance : undefined;
+  return !!focusedWindow && focusedWindow !== main &&
+    steamTextRoutes.some((route) => focusedWindow.BRouteMatch?.(route));
+}
+
 function showBrowserKeyboard(main: any, request: KeyboardRequest) {
   const keyboard = main.VirtualKeyboardManager;
   if (typeof main.NavigateWithoutChangingFocus !== 'function' ||
@@ -331,26 +340,39 @@ function bridgeKeyboard() {
   let openedAt = 0;
   let busy = false;
   let active = true;
+  let lastSyncAt = -Infinity;
+  let previousWindow: any;
   let previousAppId: number | undefined;
+  let previousBrowserApp = 0;
   let previousVisibility = false;
   const timer = window.setInterval(async () => {
     const store = steam.SteamUIStore;
     const main = store?.WindowStore?.GamepadUIMainWindowInstance;
     if (!main || busy) return;
     const appId = steamAppId(main.MainRunningAppID);
-    if (appId !== previousAppId) {
+    const shortcutApp = appId && appId === steamAppId(shortcutId) ? appId : 0;
+    const nativeTextInput = steamOwnsTextInput(store, main, shortcutApp);
+    const browserApp = nativeTextInput ? 0 : shortcutApp;
+    const keyboardOpen = !nativeTextInput && keyboardVisibleForApp(store, appId);
+    const ownerChanged = main !== previousWindow || appId !== previousAppId || browserApp !== previousBrowserApp;
+    const stateChanged = ownerChanged || keyboardOpen !== previousVisibility;
+    if (ownerChanged) {
       requestId = '';
       openedAt = 0;
-      previousAppId = appId;
-    }
-    const keyboardOpen = keyboardVisibleForApp(store, appId);
-    if (requestId && previousVisibility && !keyboardOpen) openedAt = 0;
+    } else if (requestId && previousVisibility && !keyboardOpen) openedAt = 0;
+    previousWindow = main;
+    previousAppId = appId;
+    previousBrowserApp = browserApp;
     previousVisibility = keyboardOpen;
-    const opening = performance.now() - openedAt < 500 && openedAt > 0;
+    const now = performance.now();
+    const opening = now - openedAt < 500 && openedAt > 0;
+    if (opening && !keyboardOpen) return;
+    // Keep detecting local Steam state at the active cadence. Outside the Browser,
+    // only send changes immediately and leave enough time to consume menu requests.
+    if (!browserApp && !stateChanged && now - lastSyncAt < 900) return;
     busy = true;
+    lastSyncAt = now;
     try {
-      if (opening && !keyboardOpen) return;
-      const browserApp = appId && appId === steamAppId(shortcutId) ? appId : 0;
       const request = await syncKeyboard(requestId, keyboardOpen, browserApp);
       if (!active || !request) return;
       if ('installKeyboard' in request) {
@@ -365,7 +387,7 @@ function bridgeKeyboard() {
       }
       if (!browserApp || request.appId !== browserApp || request.expiresAt <= Date.now() ||
           steamMainWindow() !== main || steamAppId(main.MainRunningAppID) !== browserApp ||
-          steamAppId(shortcutId) !== browserApp) return;
+          steamAppId(shortcutId) !== browserApp || steamOwnsTextInput(store, main, browserApp)) return;
       requestId = request.id;
       if (!keyboardVisibleForApp(store, browserApp) && showBrowserKeyboard(main, request)) {
         openedAt = performance.now();

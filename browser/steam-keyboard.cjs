@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
@@ -20,7 +21,9 @@ function createSteamKeyboard(windowId) {
   const visibilityPath = path.join(directory, 'keyboard-visibility.json');
   const menuPath = path.join(directory, 'menu.json');
   const browserId = randomUUID();
+  const previewPath = path.join(directory, 'preview-' + browserId + '.sock');
   let current;
+  let previewServer;
 
   function writeRequest(file, request) {
     const temp = path.join(directory, randomUUID() + '.tmp');
@@ -44,6 +47,53 @@ function createSteamKeyboard(windowId) {
   }
 
   return {
+    servePreview(readPreview) {
+      let ready = false;
+      let pending = false;
+      const command = 'preview\n';
+      previewServer = net.createServer((socket) => {
+        socket.on('error', () => socket.destroy());
+        socket.setTimeout(350, () => socket.destroy());
+        let request = '';
+        socket.on('data', async (chunk) => {
+          if (chunk.length + request.length > command.length) {
+            socket.end('null\n');
+            return;
+          }
+          request += chunk.toString('latin1');
+          if (!command.startsWith(request)) {
+            socket.end('null\n');
+            return;
+          }
+          if (request !== command) return;
+          socket.pause();
+          if (!ready || pending) {
+            socket.end('null\n');
+            return;
+          }
+          pending = true;
+          let preview = null;
+          try {
+            preview = await readPreview();
+          } catch {
+            // A window or its renderer can close while a preview is in flight.
+          } finally {
+            pending = false;
+          }
+          if (!socket.destroyed) socket.end(JSON.stringify(preview ?? null) + '\n');
+        });
+      });
+      previewServer.on('error', () => { ready = false; });
+      previewServer.listen(previewPath, () => {
+        try {
+          fs.chmodSync(previewPath, 0o600);
+          ready = true;
+        } catch {
+          previewServer.close();
+        }
+      });
+      previewServer.unref();
+    },
     watchVisibility(callback) {
       try {
         const watcher = fs.watch(directory, { persistent: false }, (_event, filename) => {
@@ -57,6 +107,7 @@ function createSteamKeyboard(windowId) {
     },
     markFocused: () => writeRequest(browserPath, { id: browserId, windowId }),
     close() {
+      previewServer?.close();
       try {
         const browser = JSON.parse(fs.readFileSync(browserPath, 'utf8'));
         if (browser.id === browserId) fs.unlinkSync(browserPath);

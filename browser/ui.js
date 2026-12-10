@@ -46,7 +46,8 @@ const translations = {
     bookmarkBar: 'Bookmarks bar',
     closeTab: 'Close tab', saveBookmark: 'Save current page', removeBookmark: 'Remove bookmark',
     emptyBookmarks: 'Save a page to open it here.', searchEngine: 'Search engine',
-    tabHint: 'Use LB and RB to switch tabs.', preferencesError: 'Could not save your changes.',
+    'page-menu': 'Page menu', openLink: 'Open link in new tab', copyLink: 'Copy link', copy: 'Copy', paste: 'Paste',
+    preferencesError: 'Could not save your changes.',
     'video-starting': 'Getting the video…', 'video-error': 'Could not download this video',
     'video-access': 'YouTube is asking for verification or sign-in',
     'video-setup-error': 'Could not start the YouTube downloader. Check your connection and retry.',
@@ -109,7 +110,8 @@ const translations = {
     bookmarkBar: 'Thanh dấu trang',
     closeTab: 'Đóng tab', saveBookmark: 'Lưu trang hiện tại', removeBookmark: 'Xóa dấu trang',
     emptyBookmarks: 'Lưu một trang để mở lại tại đây.', searchEngine: 'Công cụ tìm kiếm',
-    tabHint: 'Dùng LB và RB để chuyển tab.', preferencesError: 'Không thể lưu thay đổi.',
+    'page-menu': 'Menu trang', openLink: 'Mở liên kết trong tab mới', copyLink: 'Sao chép liên kết', copy: 'Sao chép', paste: 'Dán',
+    preferencesError: 'Không thể lưu thay đổi.',
     'video-starting': 'Đang nhận video…', 'video-error': 'Không tải được video này',
     'video-access': 'YouTube yêu cầu xác minh hoặc đăng nhập',
     'video-setup-error': 'Không khởi động được trình tải YouTube. Kiểm tra kết nối rồi thử lại.',
@@ -395,6 +397,7 @@ function renderPanel() {
       state.fullscreen, state.toolbarPosition, state.theme, state.private, state.url, state.canClearSite,
       state.clearingSite, state.steamMenu, clearSiteOrigin],
     downloads: [state.downloads, state.downloadFolder], 'download-folder': state.folderView, videos: state.videoSearch,
+    'page-menu': [state.pageMenu, state.back, state.forward],
   };
   const signature = JSON.stringify([kind, currentLanguage, content[kind]]);
   if (signature === panelSignature) return;
@@ -448,8 +451,18 @@ function renderPanel() {
     items.append(item);
   }
 
-  if (kind === 'tabs') {
-    controls.append(button(copy.newTab, 'new-tab', () => window.deck.action('new-tab')), hint(copy.tabHint));
+  if (kind === 'page-menu') {
+    const menu = state.pageMenu;
+    const options = [
+      [menu?.link, copy.openLink, 'open-link'], [menu?.link, copy.copyLink, 'copy-link'],
+      [menu?.copy, copy.copy, 'copy'], [menu?.paste, copy.paste, 'paste'],
+      [state.back, copy.back, 'back'], [state.forward, copy.forward, 'forward'], [true, copy.reload, 'reload'],
+    ];
+    for (const [enabled, label, command] of options) {
+      if (enabled) row(button(label, command, () => window.deck.action('page-menu-command', command), !items.childElementCount));
+    }
+  } else if (kind === 'tabs') {
+    controls.append(button(copy.newTab, 'new-tab', () => window.deck.action('new-tab')));
     for (const tab of state.tabs) {
       const selectTab = button(tabLabel(tab, copy), 'tab-' + tab.id,
         () => window.deck.action('switch-tab', tab.id), tab.id === state.activeId);

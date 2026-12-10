@@ -24,8 +24,8 @@ const driveConnectionTimeout = 30_000;
 const keyboardReleaseAPI = 'https://api.github.com/repos/soullegacyvn-ux/Master-Keyboard/releases/latest';
 const keyboardReleaseRoot = 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/';
 const keyboardAssetRoot = 'https://release-assets.githubusercontent.com/github-production-release-asset/1467139518/';
-const controllerShortcuts = [[2, 'address'], [3, 'bookmarks'], [4, 'previous-tab'],
-  [5, 'next-tab'], [8, 'tabs'], [9, 'address'], [11, 'new-tab']];
+const controllerShortcuts = [[4, 'back'], [5, 'forward'], [2, 'address'],
+  [3, 'bookmarks'], [8, 'tabs'], [9, 'address'], [10, 'toolbar']];
 app.enableSandbox();
 registerHevcScheme(protocol);
 let window;
@@ -208,9 +208,11 @@ function createWindow() {
   let steamKeyboardOpen = false;
   let keyboardTimer;
   let textTarget;
+  let typingPreviewRequest;
   let inputSurface = 'chrome';
   let restoreSurface;
   let panelReturnTo;
+  let pageMenu;
 
   function broadcastInput(contents) {
     if (contents && !contents.isDestroyed() && !contents.isCrashed()) {
@@ -325,6 +327,9 @@ function createWindow() {
       crashed: active.crashed === true,
       visible: active.view.getVisible(),
       panel,
+      pageMenu: panel === 'page-menu' && pageMenu ? {
+        link: !!pageMenu.link, copy: pageMenu.copy, paste: pageMenu.paste,
+      } : undefined,
       engine,
       bookmarks,
       activeId: active.id,
@@ -364,6 +369,7 @@ function createWindow() {
 
   function resetText() {
     textTarget = undefined;
+    finishTypingPreview(null);
   }
 
   function focusInput(surface, restoreChrome = false) {
@@ -377,6 +383,7 @@ function createWindow() {
 
   function rememberInputFocus() {
     restoreSurface ??= inputSurface;
+    finishTypingPreview(null);
   }
 
   function restoreInputFocus() {
@@ -395,6 +402,7 @@ function createWindow() {
   }
 
   function showActive(focus = true) {
+    if (panel !== 'page-menu') pageMenu = undefined;
     const visible = active.showPage && !panel && !active.crashed;
     if (panel) panelReturnTo ??= inputSurface;
     else panelReturnTo = undefined;
@@ -790,6 +798,18 @@ function createWindow() {
         }
         break;
       case 'tabs': action('panel', 'tabs'); break;
+      case 'page-menu-command': {
+        if (panel !== 'page-menu' || pageMenu?.tab !== active) break;
+        const { link, copy, paste, url } = pageMenu;
+        dismissPanel();
+        if (page.getURL() !== url) break;
+        if (value === 'open-link' && link) createTab(link);
+        if (value === 'copy-link' && link) clipboard.writeText(link);
+        if (value === 'copy' && copy) page.copy();
+        if (value === 'paste' && paste) page.paste();
+        if (['back', 'forward', 'reload'].includes(value)) action(value);
+        break;
+      }
       case 'download-url': startDownload(page, value, true); break;
       case 'download-master-keyboard': void downloadMasterKeyboard(); break;
       case 'clear-site': void clearSite(active, value); break;
@@ -932,6 +952,7 @@ function createWindow() {
         break;
       case 'toolbar':
         leavePageFullscreen();
+        if (panel) dismissPanel();
         focusInput('chrome');
         chrome.send('focus-chrome-control', steamShortcut ? 'steam-menu' : deckyLaunch?.wasOpened() ? 'return-to-steam' : 'new-tab');
         break;
@@ -1013,21 +1034,29 @@ function createWindow() {
   }
 
   function onAction(event, name, value) {
-    if (event.sender === chrome) action(name, value);
-    if (event.sender === active.view.webContents &&
-        ['address', 'previous-tab', 'next-tab', 'tabs', 'bookmarks', 'toolbar', 'new-tab'].includes(name)) action(name, value === true);
+    const { sender, senderFrame } = event;
+    const fromChrome = sender === chrome;
+    if (fromChrome && value !== true) {
+      action(name, value);
+    } else if (senderFrame === sender.mainFrame && window.isFocused() && sender.isFocused() && !keyboardVisible &&
+        (fromChrome || sender === active?.view.webContents && active.view.getVisible()) &&
+        controllerShortcuts.some(([, command]) => command === name)) {
+      action(name, value === true);
+    }
   }
 
   function onPointer(event, type, x, y, delta) {
     const { view } = active;
     const page = view.webContents;
-    if (event.sender !== page || keyboardVisible || !page.isFocused() || !window.isFocused()) return;
+    if (event.sender !== page || event.senderFrame !== page.mainFrame || !view.getVisible() ||
+        keyboardVisible || !page.isFocused() || !window.isFocused()) return;
     const bounds = view.getBounds();
     if (![x, y].every(Number.isInteger) || x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return;
     if (type === 'move') page.sendInputEvent({ type: 'mouseMove', x, y });
-    if (type === 'click') {
-      page.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-      page.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    if (type === 'click' || type === 'right-click') {
+      const button = type === 'click' ? 'left' : 'right';
+      page.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount: 1 });
+      page.sendInputEvent({ type: 'mouseUp', x, y, button, clickCount: 1 });
     }
     if (type === 'scroll' && Number.isFinite(delta)) {
       page.sendInputEvent({ type: 'mouseWheel', x, y, deltaY: Math.max(-120, Math.min(120, delta)) });
@@ -1079,6 +1108,65 @@ function createWindow() {
     }
   }
 
+  function typingPreviewTarget() {
+    if (closing || !steamKeyboardOpen || steamKeyboard?.state() !== 'open' ||
+        !active || active.privacy || !window.isVisible() || !window.isFocused()) return null;
+    try {
+      const fromChrome = inputSurface === 'chrome';
+      if (!fromChrome && !active.view.getVisible()) return null;
+      const contents = fromChrome ? chrome : active.view.webContents;
+      if (contents.isDestroyed() || contents.isCrashed() || !contents.isFocused()) return null;
+      const frame = fromChrome ? chrome.mainFrame : contents.focusedFrame;
+      if (!frame || frame.isDestroyed()) return null;
+      const url = frame.url;
+      if (!fromChrome) {
+        const page = webURL(contents.getURL());
+        const target = webURL(url);
+        if (!page || !target || new URL(page).origin !== new URL(target).origin) return null;
+      }
+      return { tab: active, contents, frame, url };
+    } catch {
+      return null;
+    }
+  }
+
+  function finishTypingPreview(value) {
+    if (!typingPreviewRequest) return;
+    const request = typingPreviewRequest;
+    typingPreviewRequest = undefined;
+    clearTimeout(request.timer);
+    request.resolve(value);
+  }
+
+  function readTypingPreview() {
+    const target = typingPreviewTarget();
+    if (!target || typingPreviewRequest) return null;
+    return new Promise((resolve) => {
+      const id = randomUUID();
+      const timer = setTimeout(() => finishTypingPreview(null), 180);
+      typingPreviewRequest = { ...target, id, timer, resolve };
+      try {
+        target.frame.send('read-typing-preview', id);
+      } catch {
+        finishTypingPreview(null);
+      }
+    });
+  }
+
+  function onTypingPreview(event, id, value) {
+    const request = typingPreviewRequest;
+    if (!request || id !== request.id || event.sender !== request.contents || event.senderFrame !== request.frame) return;
+    const target = typingPreviewTarget();
+    if (!target || target.tab !== request.tab || target.contents !== request.contents ||
+        target.frame !== request.frame || target.url !== request.url ||
+        typeof value?.text !== 'string' || value.text.length > 400 ||
+        ![value.anchor, value.caret].every((offset) => Number.isInteger(offset) && offset >= 0 && offset <= value.text.length)) {
+      finishTypingPreview(null);
+      return;
+    }
+    finishTypingPreview({ text: value.text, anchor: value.anchor, caret: value.caret });
+  }
+
   function createTab(url = null, foreground = true, keepPanel = false, restored = null, privacy = active?.privacy, drive, popup) {
     const popupOptions = popup?.options || drive?.options;
     const view = new WebContentsView({
@@ -1106,6 +1194,14 @@ function createWindow() {
     window.contentView.addChildView(view);
     page.on('focus', () => {
       if (tab === active && !restoreSurface) inputSurface = 'page';
+    });
+    page.on('context-menu', (_event, params) => {
+      if (active !== tab || !view.getVisible() || !window.isFocused() || keyboardVisible) return;
+      pageMenu = { tab, url: page.getURL(), link: webURL(params.linkURL),
+        copy: params.editFlags.canCopy, paste: params.isEditable && params.editFlags.canPaste };
+      panel = 'page-menu';
+      showActive();
+      chrome.send('focus-panel');
     });
     const manager = drive && downloadsFor(tab);
     const source = drive && (webURL(drive.opener.view.webContents.getURL()) || drive.opener.pendingURL);
@@ -1227,6 +1323,7 @@ function createWindow() {
     });
     page.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
       if (isMainFrame && !isSameDocument) tab.lastActivation = 0;
+      if (typingPreviewRequest?.contents === page) finishTypingPreview(null);
     });
     page.on('did-navigate', (_event, url, status) => {
       if (drive && isDriveDownload(url)) {
@@ -1372,8 +1469,9 @@ function createWindow() {
   }).map(([channel, listener]) => [channel, (event, ...args) => {
     if (event.senderFrame && event.senderFrame === event.sender.mainFrame) listener(event, ...args);
   }]);
-  ipcListeners.push(['text-field-focus', onTextFocus]);
+  ipcListeners.push(['text-field-focus', onTextFocus], ['typing-preview-result', onTypingPreview]);
   for (const [channel, listener] of ipcListeners) ipcMain.on(channel, listener);
+  steamKeyboard?.servePreview(readTypingPreview);
   window.on('resize', resize);
   function onWindowFocus() {
     setImmediate(() => {
@@ -1407,6 +1505,7 @@ function createWindow() {
   });
   window.on('closed', () => {
     closing = true;
+    finishTypingPreview(null);
     for (const [channel, listener] of ipcListeners) ipcMain.removeListener(channel, listener);
     clearTimeout(keyboardTimer);
     stopKeyboardWatch?.();

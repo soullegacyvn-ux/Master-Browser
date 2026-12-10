@@ -58,7 +58,7 @@ Select **Choose folder** to set the destination. In Gaming Mode, use the locatio
 
 Decky installs the browser bundled with the plugin, creates its Steam shortcut, and applies its library artwork. The initial setup downloads the pinned Electron runtime and verifies its checksum. Steam handles switching among the browser and running games.
 
-The Decky panel offers settings for the theme, toolbar position, default search engine, and video download button. Changes also apply to the open browser. On a webpage, press **B** then **A** to open the Steam menu with the controller.
+The Decky panel offers settings for the theme, toolbar position, default search engine, and video download button. Changes also apply to the open browser. Press **L3** then **A** to open the Steam menu with the controller.
 
 Select **Steam menu** on the browser toolbar to choose a running game while the browser stays open. Select **Master Browser** in the left menu to return to your tabs.
 
@@ -72,14 +72,14 @@ The Linux x86-64 installer archive also includes a standalone browser installer.
 | --- | --- |
 | Left stick or D-pad on a webpage | Move the pointer |
 | Right stick | Scroll vertically |
-| A | Click or select |
+| A or RS (right-stick click) | Left-click or select |
 | D-pad in browser controls | Move focus |
 | Menu / Start or X | Focus the address bar and open the keyboard in Gaming Mode |
 | View / Back | Open the tab list |
-| LB / RB | Previous / next tab |
-| R3 (right-stick click) | Open a new tab |
+| LB / RB | Back / forward in the current tab's history |
+| L3 (left-stick click) | Focus the toolbar |
 | Y | Open bookmarks |
-| B | Close a browser panel, or leave page fullscreen and focus the toolbar |
+| B | Right-click on a webpage or close a browser panel |
 
 Use Steam Input's Gamepad layout when playing through Steam. To move the cursor with a trackpad, bind that trackpad to **As Mouse** in the same layout. `Ctrl+L` or `F6` focuses the address bar, `Enter` submits the address, `Esc` returns focus to the webpage, and `F11` toggles fullscreen. `Ctrl+T` opens a tab, `Ctrl+W` closes it, `Ctrl+Tab` switches tabs, and `Ctrl+D` saves or removes the current bookmark.
 

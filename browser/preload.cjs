@@ -36,6 +36,61 @@ function editable(element) {
         ['text', 'email', 'password', 'url', 'search', 'tel', 'number'].includes(element.type)));
 }
 
+function privatePreviewField(field) {
+  const autocomplete = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[\w-]+|transaction-(?:amount|currency)|webauthn)(?=\s|$)/i;
+  const sensitive = /password|passcode|passphrase|(?:^|[\W_])(?:otp|pin|cvv|cvc|csc|iban)(?:[\W_]|$)|one[\W_]*time|(?:verification|security)[\W_]*code|payment|credit[\W_]*card|card[\W_]*(?:number|holder|expiry|expiration|code)|mật khẩu|mã xác minh|contraseña|mot de passe|kennwort/i;
+  const meta = ['name', 'id', 'aria-label', 'placeholder', 'title']
+    .map((name) => field.getAttribute(name) || '').join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+  return field.type === 'password' || ['numeric', 'decimal'].includes(field.inputMode) ||
+    autocomplete.test(field.getAttribute('autocomplete') || '') || sensitive.test(meta);
+}
+
+function previewTyping() {
+  if (!document.hasFocus() || document.visibilityState !== 'visible') return null;
+  const field = focusedElement();
+  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) ||
+      !field.isConnected || !editable(field) || field.matches(':disabled') ||
+      field.closest('[inert], [hidden], [aria-hidden="true"]') || !field.getClientRects().length) return null;
+  if (field instanceof HTMLInputElement && !['text', 'search', 'email', 'url', 'tel'].includes(field.type)) return null;
+  if (chrome && (field.id !== 'address' || field !== document.getElementById('address'))) return null;
+  if (privatePreviewField(field)) return null;
+  if (!chrome && field.form && (field.form.elements.length > 128 ||
+      Array.from(field.form.elements).some(privatePreviewField))) return null;
+  const style = getComputedStyle(field);
+  if ((style.webkitTextSecurity && style.webkitTextSecurity !== 'none') ||
+      style.visibility !== 'visible' || Number(style.opacity) === 0 ||
+      (field.checkVisibility && !field.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))) return null;
+
+  const text = field.value;
+  if (chrome) {
+    try {
+      const address = new URL(text);
+      const confidential = /(?:^|[_-])(?:password|passcode|otp|token|secret|api[_-]?key)(?:[_-]|$)/i;
+      if (address.username || address.password ||
+          (address.searchParams.has('code') && address.searchParams.has('state')) ||
+          [...address.searchParams.keys(), ...new URLSearchParams(address.hash.slice(1)).keys()]
+            .some((name) => confidential.test(name))) return null;
+    } catch {
+      // A plain search term has no URL components.
+    }
+  }
+  const leading = field.selectionStart ?? text.length;
+  const trailing = field.selectionEnd ?? leading;
+  const backward = field.selectionDirection === 'backward';
+  const caret = backward ? leading : trailing;
+  const anchor = backward ? trailing : leading;
+  let start = Math.max(0, Math.min(caret - 200, text.length - 400));
+  let end = Math.min(text.length, start + 400);
+  const lowSurrogate = (offset) => {
+    const code = text.charCodeAt(offset);
+    return code >= 0xdc00 && code <= 0xdfff;
+  };
+  if (lowSurrogate(start)) start++;
+  if (lowSurrogate(end)) end--;
+  const relative = (offset) => Math.max(0, Math.min(end, offset) - start);
+  return { text: text.slice(start, end), anchor: relative(anchor), caret: relative(caret) };
+}
+
 function showKeyboard(element = focusedElement(), screenOrigin) {
   if (!document.hasFocus() || document.visibilityState !== 'visible' || !editable(element)) return;
   const rect = element.getBoundingClientRect();
@@ -47,6 +102,9 @@ function showKeyboard(element = focusedElement(), screenOrigin) {
 }
 
 if (!chrome || process.isMainFrame) {
+  ipcRenderer.on('read-typing-preview', (_event, requestId) => {
+    ipcRenderer.send('typing-preview-result', requestId, previewTyping());
+  });
   ipcRenderer.on('scroll-text-into-view', () => {
     const element = focusedElement();
     if (editable(element)) element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -413,7 +471,8 @@ if (process.isMainFrame) {
       const lastButtons = previous;
       const pressed = (index) => lastButtons && buttons[index] && !lastButtons[index];
       const presses = nativeController ? nativePresses.splice(0) : [buttons.map((_button, index) => pressed(index))];
-      const command = !nativeController && [[2, 'address'], [4, 'previous-tab'], [5, 'next-tab'], [3, 'bookmarks'], [8, 'tabs'], [9, 'address'], [11, 'new-tab']]
+      const command = !nativeController && [[4, 'back'], [5, 'forward'], [2, 'address'], [3, 'bookmarks'],
+        [8, 'tabs'], [9, 'address'], [10, 'toolbar']]
         .find(([index]) => pressed(index));
       previous = buttons;
       if (command) {
@@ -424,7 +483,7 @@ if (process.isMainFrame) {
       if (chrome) {
         for (const edges of presses) {
           const input = {
-            accept: !!edges[0], cancel: !!edges[1], left: !!edges[14], right: !!edges[15],
+            accept: !!(edges[0] || edges[11]), cancel: !!edges[1], left: !!edges[14], right: !!edges[15],
             up: !!edges[12], down: !!edges[13],
           };
           if (Object.values(input).some(Boolean)) {
@@ -440,14 +499,14 @@ if (process.isMainFrame) {
       const clamp = (value, limit) => Math.max(0, Math.min(limit - 1, value));
       x = clamp((x ?? innerWidth / 2) + dx * step * 0.95, innerWidth);
       y = clamp((y ?? innerHeight / 2) + dy * step * 0.95, innerHeight);
-      if (dx || dy || presses.some((edges) => edges[0])) {
+      if (dx || dy || presses.some((edges) => edges[0] || edges[1] || edges[11])) {
         showCursor();
         pointer('move');
       }
       if (scroll) pointer('scroll', -scroll * step * 1.7);
       for (const edges of presses) {
-        if (edges[0]) pointer('click');
-        if (edges[1]) action('toolbar');
+        if (edges[0] || edges[11]) pointer('click');
+        if (edges[1]) pointer('right-click');
       }
     }
 

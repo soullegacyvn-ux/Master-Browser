@@ -298,6 +298,20 @@ function createWindow() {
     if (current.x === 0 && current.y === y && current.width === width && current.height === pageHeight) return;
     dismissPageMenu();
     active.view.setBounds({ x: 0, y, width, height: pageHeight });
+    sendPointerLayout();
+  }
+
+  function sendPointerLayout() {
+    const page = active?.view;
+    const bounds = page?.getVisible() && page.getBounds();
+    const { height } = window.getContentBounds();
+    let layout = null;
+    if (bounds?.height) {
+      const edge = bounds.y > 0 ? 'top' : bounds.height < height ? 'bottom' : null;
+      if (edge) layout = { edge, boundary: edge === 'top' ? bounds.y : bounds.height };
+    }
+    if (!chrome.isDestroyed()) chrome.send('pointer-layout', layout);
+    if (page && !page.webContents.isDestroyed()) page.webContents.send('pointer-layout', layout);
   }
 
   function saveTabs() {
@@ -429,6 +443,7 @@ function createWindow() {
     active.view.setVisible(visible);
     syncPageControls(active);
     resize();
+    sendPointerLayout();
     if (visible && active.pendingURL) {
       const tab = active;
       const page = tab.view.webContents;
@@ -459,13 +474,14 @@ function createWindow() {
 
   function dismissPageMenu(restore = true) {
     if (!pageMenu) return;
-    const { tab } = pageMenu;
+    const { tab, surface } = pageMenu;
     pageMenu = undefined;
     menuView?.setVisible(false);
     clearTimeout(menuIdle);
     menuIdle = setTimeout(() => releaseMenuView(), 45_000);
     menuIdle.unref();
-    if (restore && tab === active && tab.view.getVisible()) focusInput('page');
+    if (restore && surface === 'chrome') focusInput('chrome');
+    else if (restore && tab === active && tab.view.getVisible()) focusInput('page');
   }
 
   function releaseMenuView() {
@@ -477,7 +493,7 @@ function createWindow() {
     if (!view.webContents.isDestroyed()) view.webContents.close();
   }
 
-  async function showPageMenu(tab, params) {
+  function showPageMenu(tab, params) {
     if (tab !== active || !tab.view.getVisible() || !window.isFocused() || keyboardVisible) return;
     const page = tab.view.webContents;
     const link = webURL(params.linkURL);
@@ -489,7 +505,27 @@ function createWindow() {
         canSelectAll && 'select-all'].filter(Boolean),
       [history.canGoBack() && 'back', history.canGoForward() && 'forward', 'reload'].filter(Boolean),
     ].filter((section) => section.length);
-    const menu = { tab, link, url: page.getURL(), sections };
+    void showFloatingMenu({ tab, surface: 'page', link, url: page.getURL(), sections },
+      tab.view.getBounds(), params.x, params.y);
+  }
+
+  function showTabMenu(value) {
+    if (!window.isFocused() || keyboardVisible || !value || !Number.isInteger(value.id) ||
+        ![value.x, value.y].every(Number.isFinite)) return;
+    const tab = tabs.find(({ id }) => id === value.id);
+    const area = window.getContentBounds();
+    if (!tab || value.x < 0 || value.y < 0 || value.x >= area.width || value.y >= area.height) return;
+    const page = tab.view.webContents;
+    const url = webURL(page?.isDestroyed() ? tab.rememberedURL : page?.getURL()) || tab.pendingURL || tab.rememberedURL;
+    const sections = [
+      ['tab-new', 'tab-duplicate', url && 'tab-reload'].filter(Boolean),
+      [url && 'tab-copy-link', 'tab-close'].filter(Boolean),
+    ];
+    void showFloatingMenu({ tab, url, surface: 'chrome', sections },
+      { x: 0, y: 0, width: area.width, height: area.height }, value.x, value.y);
+  }
+
+  async function showFloatingMenu(menu, area, anchorX, anchorY) {
     pageMenu = menu;
     clearTimeout(menuIdle);
     if (!menuView) {
@@ -511,19 +547,22 @@ function createWindow() {
       if (pageMenu === menu) dismissPageMenu();
       return;
     }
-    if (closing || pageMenu !== menu || active !== tab || !tab.view.getVisible()) return;
-    const area = tab.view.getBounds();
+    const { tab, surface, sections } = menu;
+    if (closing || pageMenu !== menu || !window.isFocused() || !tabs.includes(tab) ||
+        (surface === 'page' && (active !== tab || !tab.view.getVisible()))) return;
     const width = Math.min(270, area.width);
     const height = Math.min(area.height, 14 + sections.flat().length * 40 + (sections.length - 1) * 9);
     if (width <= 0 || height <= 0) {
       dismissPageMenu();
       return;
     }
-    const x = area.x + Math.max(0, Math.min(area.width - width, Math.round(params.x)));
-    const y = area.y + Math.max(0, Math.min(area.height - height, Math.round(params.y)));
+    const x = area.x + Math.max(0, Math.min(area.width - width, Math.round(anchorX)));
+    const y = area.y + Math.max(0, Math.min(area.height - height, Math.round(anchorY)));
     menuView.setBounds({ x, y, width, height });
     window.contentView.addChildView(menuView);
-    menuView.webContents.send('show-context-menu', { sections, language: uiLanguage, theme: preferences.read().theme });
+    menuView.webContents.send('show-context-menu', {
+      sections, surface, language: uiLanguage, theme: preferences.read().theme,
+    });
     menuView.setVisible(true);
     menuView.webContents.focus();
     broadcastInput(menuView.webContents);
@@ -531,10 +570,30 @@ function createWindow() {
 
   function onPageMenuAction(event, command) {
     if (event.sender !== menuView?.webContents || !menuView.getVisible() || !pageMenu || !window.isFocused()) return;
-    const { tab, link, url, sections } = pageMenu;
+    const { tab, link, url, sections, surface } = pageMenu;
     dismissPageMenu();
     const page = tab.view.webContents;
-    if (tab !== active || page.isDestroyed() || page.getURL() !== url || !sections.flat().includes(command)) return;
+    if (!sections.flat().includes(command) || !tabs.includes(tab)) return;
+    if (surface === 'chrome') {
+      switch (command) {
+        case 'tab-new': action('new-tab'); break;
+        case 'tab-duplicate':
+          createTab(null, true, false, {
+            url, title: tab.rememberedTitle, showPage: !!url, navigation: tab.restoredNavigation || tab.navigation,
+            scroll: tab.scroll,
+          }, tab.privacy);
+          break;
+        case 'tab-reload':
+          if (!page || page.isDestroyed()) break;
+          if (tab.pendingURL || tab.crashed) navigate(tab, url);
+          else page.reload();
+          break;
+        case 'tab-copy-link': clipboard.writeText(url); break;
+        case 'tab-close': closeTab(tab); break;
+      }
+      return;
+    }
+    if (tab !== active || page.isDestroyed() || page.getURL() !== url) return;
     switch (command) {
       case 'open-link': createTab(link); break;
       case 'copy-link': clipboard.writeText(link); break;
@@ -943,6 +1002,7 @@ function createWindow() {
         }
         break;
       case 'tabs': action('panel', 'tabs'); break;
+      case 'tab-menu': showTabMenu(value); break;
       case 'download-url': startDownload(page, value, true); break;
       case 'download-master-keyboard': void downloadMasterKeyboard(); break;
       case 'premium-checkout': void managePremium('checkout'); break;
@@ -1196,25 +1256,47 @@ function createWindow() {
   }
 
   function onPointer(event, type, x, y, delta) {
-    const { view } = active;
-    const page = view.webContents;
-    if (event.sender !== page || event.senderFrame !== page.mainFrame || !view.getVisible() ||
-        keyboardVisible || !page.isFocused() || !window.isFocused()) return;
-    const bounds = view.getBounds();
+    const sender = event.sender;
+    const view = active?.view;
+    const fromChrome = sender === chrome;
+    if ((!fromChrome && (sender !== view?.webContents || !view.getVisible())) ||
+        keyboardVisible || !sender.isFocused() || !window.isFocused()) return;
+    const bounds = fromChrome ? window.getContentBounds() : view.getBounds();
     if (![x, y].every(Number.isInteger) || x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) return;
+    if (fromChrome && view?.getVisible()) {
+      const page = view.getBounds();
+      if (y >= page.y && y < page.y + page.height) return;
+    }
     if (type === 'right-click' && pageMenu) {
       dismissPageMenu();
       return;
     }
-    if (type === 'move') page.sendInputEvent({ type: 'mouseMove', x, y });
+    if (type === 'move') sender.sendInputEvent({ type: 'mouseMove', x, y });
     if (type === 'click' || type === 'right-click') {
       const button = type === 'click' ? 'left' : 'right';
-      page.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount: 1 });
-      page.sendInputEvent({ type: 'mouseUp', x, y, button, clickCount: 1 });
+      sender.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount: 1 });
+      sender.sendInputEvent({ type: 'mouseUp', x, y, button, clickCount: 1 });
     }
     if (type === 'scroll' && Number.isFinite(delta)) {
-      page.sendInputEvent({ type: 'mouseWheel', x, y, deltaY: Math.max(-120, Math.min(120, delta)) });
+      sender.sendInputEvent({ type: 'mouseWheel', x, y, deltaY: Math.max(-120, Math.min(120, delta)) });
     }
+  }
+
+  function handOffPointer(event, x, edge) {
+    const view = active?.view;
+    const fromChrome = event.sender === chrome;
+    if (!view?.getVisible() || fullscreenTab || keyboardVisible || pageMenu || !window.isFocused() ||
+        !event.sender.isFocused() || (!fromChrome && event.sender !== view.webContents)) return;
+    const bounds = view.getBounds();
+    const { height } = window.getContentBounds();
+    const top = bounds.y > 0;
+    const actualEdge = top ? 'top' : bounds.height < height ? 'bottom' : null;
+    if (edge !== actualEdge || !['top', 'bottom'].includes(edge) || !Number.isInteger(x) ||
+        x < 0 || x >= bounds.width || bounds.height < 2) return;
+    const target = fromChrome ? view.webContents : chrome;
+    const y = fromChrome ? (top ? 1 : bounds.height - 2) : (top ? bounds.y - 1 : bounds.height);
+    focusInput(fromChrome ? 'page' : 'chrome');
+    target.send('pointer-entry', x, y);
   }
 
   function onTextFocus(event, rect, multiline, screenOrigin) {
@@ -1422,6 +1504,7 @@ function createWindow() {
     });
     page.on('dom-ready', () => {
       broadcastInput(page);
+      if (tab === active) sendPointerLayout();
       syncPageControls(tab);
     });
     if (popup) page.once('destroyed', () => setImmediate(() => {
@@ -1573,7 +1656,10 @@ function createWindow() {
     if (mouse.type === 'mouseDown') dismissPageMenu(false);
   });
   chrome.on('before-input-event', onShortcut);
-  chrome.on('dom-ready', () => broadcastInput(chrome));
+  chrome.on('dom-ready', () => {
+    broadcastInput(chrome);
+    sendPointerLayout();
+  });
 
   function recordBlockedPopup(tab) {
     if (!tabs.includes(tab)) return;
@@ -1652,6 +1738,7 @@ function createWindow() {
     'user-link': onUserLink,
     'browser-action': onAction,
     'page-pointer': onPointer,
+    'pointer-handoff': handOffPointer,
     'page-context-menu-action': onPageMenuAction,
   }).map(([channel, listener]) => [channel, (event, ...args) => {
     if (event.senderFrame && event.senderFrame === event.sender.mainFrame) listener(event, ...args);

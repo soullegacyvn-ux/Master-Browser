@@ -998,3 +998,14 @@ function renderTabs() {
     else if (tab.right > strip.right) tabList.scrollLeft += tab.right - strip.right;
   }
 }
+
+tabList.addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('.tab');
+  if (!event.isTrusted || !row) return;
+  event.preventDefault();
+  window.deck.action('tab-menu', {
+    id: Number(row.dataset.id),
+    x: event.clientX,
+    y: event.clientY,
+  });
+});

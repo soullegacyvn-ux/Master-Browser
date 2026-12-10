@@ -18,6 +18,13 @@
     <symbol id="i-add" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3Z"/></symbol>
+    <symbol id="i-tabs" viewBox="0 0 24 24"><rect x="3" y="7" width="14" height="13" rx="2"/><path d="M7 4h12a2 2 0 0 1 2 2v10"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h3m4 0h9M4 12h9m4 0h3M4 18h5m4 0h7"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></symbol>
+    <symbol id="i-gamepad" viewBox="0 0 24 24"><path d="M7 7h10c2 0 3 1 3.5 3l1 5a2 2 0 0 1-3.3 1.8L16 15H8l-2.2 1.8A2 2 0 0 1 2.5 15l1-5C4 8 5 7 7 7Z"/><path d="M6 11h4m-2-2v4m7-2h.01m3 1.5h.01"/></symbol>
+    <symbol id="i-return" viewBox="0 0 24 24"><path d="M11 5h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8M14 12H3m4 4-4-4 4-4"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></symbol>
   </svg>
   <header>
     <div class="tab-strip" role="group" data-label="tabs" aria-label="Tabs">
@@ -26,16 +33,24 @@
         <svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>
       </button>
       <div class="toolbar-actions" role="group" data-label="toolbar" aria-label="Browser tools">
-        <button class="tool-button" data-panel="tabs" data-text="allTabs" aria-pressed="false">All tabs</button>
-        <button id="open-downloads" class="tool-button" data-panel="downloads" aria-pressed="false">
-          <span data-text="downloads">Downloads</span><span id="download-count" hidden></span>
+        <button type="button" class="tool-button chrome-tool" data-panel="tabs" data-label="allTabs" aria-label="All tabs" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-tabs"/></svg><span class="chrome-tool-label" data-text="allTabs">All tabs</span>
+        </button>
+        <button type="button" id="open-downloads" class="tool-button chrome-tool" data-panel="downloads" data-label="downloads" aria-label="Downloads" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span class="chrome-tool-label" data-text="downloads">Downloads</span><span id="download-count" hidden></span>
         </button>
         <button id="premium-indicator" class="tool-button" data-panel="premium" aria-pressed="false" hidden>
           <span class="pro-badge" aria-hidden="true">PRO</span>
         </button>
-        <button class="tool-button" data-panel="settings" data-text="settings" aria-pressed="false">Settings</button>
-        <button id="steam-menu" class="tool-button" data-action="steam-menu" data-text="openSteamMenu" hidden>Steam menu</button>
-        <button id="return-to-steam" class="tool-button" data-action="return-to-steam" data-text="returnToSteam" hidden>Return to Steam</button>
+        <button type="button" class="tool-button chrome-tool" data-panel="settings" data-label="settings" aria-label="Settings" aria-pressed="false">
+          <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span class="chrome-tool-label" data-text="settings">Settings</span>
+        </button>
+        <button type="button" id="steam-menu" class="tool-button chrome-tool" data-action="steam-menu" data-label="openSteamMenu" aria-label="Steam menu" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-gamepad"/></svg><span class="chrome-tool-label" data-text="openSteamMenu">Steam menu</span>
+        </button>
+        <button type="button" id="return-to-steam" class="tool-button chrome-tool" data-action="return-to-steam" data-label="returnToSteam" aria-label="Return to Steam" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-return"/></svg><span class="chrome-tool-label" data-text="returnToSteam">Return to Steam</span>
+        </button>
       </div>
     </div>
     <nav id="browser-navigation" aria-label="Navigation" data-label="navigation" hidden>
@@ -54,33 +69,42 @@
         </button>
       </div>
       <div id="toolbar-address"></div>
-      <button id="download-current" class="tool-button" data-action="download-current" data-text="downloadDriveFile" hidden>Download file</button>
+      <button type="button" id="download-current" class="tool-button chrome-tool" data-action="download-current" data-label="downloadDriveFile" aria-label="Download file" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span class="chrome-tool-label" data-text="downloadDriveFile">Download file</span>
+      </button>
     </nav>
     <div id="bookmarks-bar" role="group" data-label="bookmarkBar" aria-label="Bookmarks bar">
       <div id="bookmark-links"></div>
       <button id="download-speed-upgrade" class="tool-button download-speed-cta" data-panel="premium"
         data-text="unlockDownloadSpeed" aria-pressed="false" hidden>Unlock Premium to download at full speed</button>
-      <button class="tool-button" data-panel="bookmarks" data-text="bookmarks" aria-pressed="false">Bookmarks</button>
+      <button type="button" id="open-bookmarks" class="tool-button chrome-tool" data-panel="bookmarks" data-label="bookmarks" aria-label="Bookmarks" aria-pressed="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg><span class="chrome-tool-label" data-text="bookmarks">Bookmarks</span>
+      </button>
     </div>
     <div id="toolbar-status"></div>
   </header>
   <main id="browser-home">
     <section class="welcome">
       <h1>
-        <img class="brand-mark" src="assets/master-browser.png" width="34" height="34" alt="">
+        <img class="brand-mark" src="assets/master-browser.png" width="56" height="56" alt="">
         <span data-text="searchWeb">Search the web</span>
       </h1>
       <div id="home-address">
         <div id="address-dock">
           <form class="address-bar" role="search">
+            <svg class="icon address-icon" aria-hidden="true"><use href="#i-search"/></svg>
             <input id="address" type="text" data-label="address" aria-label="Address or search term" aria-describedby="status" placeholder="Search or enter a URL" autocomplete="off" spellcheck="false">
-            <button type="submit" data-text="go">Go</button>
+            <button type="submit" data-label="go" aria-label="Go">
+              <span data-text="go">Go</span><svg class="icon" aria-hidden="true"><use href="#i-forward"/></svg>
+            </button>
           </form>
           <div id="status" role="status"></div>
         </div>
       </div>
-      <button class="tool-button" data-action="page" id="resume" data-text="resume" hidden>Resume page</button>
-      <button class="tool-button" data-action="download-master-keyboard" id="download-master-keyboard" data-text="downloadKeyboard" hidden>Download Master Keyboard</button>
+      <div class="home-actions">
+        <button class="tool-button" data-action="page" id="resume" data-text="resume" hidden>Resume page</button>
+        <button class="tool-button" data-action="download-master-keyboard" id="download-master-keyboard" data-text="downloadKeyboard" hidden>Download Master Keyboard</button>
+      </div>
     </section>
   </main>
   <section id="browser-panel" hidden aria-labelledby="panel-title">

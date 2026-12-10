@@ -8,7 +8,11 @@ const padCallbacks = new Set();
 const nativePresses = [];
 let nativeController;
 let keyboardVisible = false;
+let pointerLayout;
+let incomingPointer;
 if (process.isMainFrame) {
+  ipcRenderer.on('pointer-layout', (_event, layout) => { pointerLayout = layout; });
+  ipcRenderer.on('pointer-entry', (_event, x, y) => { incomingPointer = { x, y }; });
   ipcRenderer.on('deck-input', (_event, controller, visible) => {
     const prior = nativeController?.[0];
     const buttons = controller?.[0];
@@ -425,6 +429,8 @@ if (process.isMainFrame) {
     let cursor;
     let x;
     let y;
+    let pointerMode = false;
+    let handOffAt = -Infinity;
     let frameTime = performance.now();
 
     function pointer(type, delta) {
@@ -455,9 +461,18 @@ if (process.isMainFrame) {
       cursor.style.setProperty('display', 'block', 'important');
     }
 
+    function hideCursor() {
+      cursor?.style.setProperty('display', 'none', 'important');
+    }
+
+    window.addEventListener('blur', () => {
+      pointerMode = false;
+      hideCursor();
+    });
     window.addEventListener('mousemove', (event) => {
       if (!cursor || (event.clientX === Math.round(x) && event.clientY === Math.round(y))) return;
-      cursor.style.setProperty('display', 'none', 'important');
+      pointerMode = false;
+      hideCursor();
     });
 
     function poll(now) {
@@ -471,7 +486,7 @@ if (process.isMainFrame) {
       if (!pad) {
         previous = null;
         nativePresses.length = 0;
-        cursor?.style.setProperty('display', 'none', 'important');
+        hideCursor();
         return;
       }
       const [buttons, axes] = pad;
@@ -483,11 +498,29 @@ if (process.isMainFrame) {
         .find(([index]) => pressed(index));
       previous = buttons;
       if (command) {
+        pointerMode = false;
+        hideCursor();
         action(command[1], true);
         return;
       }
 
-      if (chrome) {
+      const analogX = stick(axes[0] || 0);
+      const analogY = stick(axes[1] || 0);
+      const arrived = !!incomingPointer;
+      if (incomingPointer) {
+        ({ x, y } = incomingPointer);
+        incomingPointer = undefined;
+        pointerMode = true;
+      }
+      const navigatingChrome = chrome && presses.some((edges) => [12, 13, 14, 15].some((index) => edges[index]));
+      if (navigatingChrome) {
+        pointerMode = false;
+        hideCursor();
+      } else if (chrome && (analogX || analogY)) {
+        pointerMode = true;
+      }
+
+      if (chrome && (contextMenu || !pointerMode)) {
         for (const edges of presses) {
           const input = {
             accept: !!(edges[0] || edges[11]), cancel: !!edges[1], left: !!edges[14], right: !!edges[15],
@@ -500,13 +533,25 @@ if (process.isMainFrame) {
         return;
       }
 
-      const dx = stick(axes[0] || 0) + Number(buttons[15]) - Number(buttons[14]);
-      const dy = stick(axes[1] || 0) + Number(buttons[13]) - Number(buttons[12]);
+      const dx = analogX + (chrome ? 0 : Number(buttons[15]) - Number(buttons[14]));
+      const dy = analogY + (chrome ? 0 : Number(buttons[13]) - Number(buttons[12]));
       const scroll = stick(axes[3] || 0);
-      const clamp = (value, limit) => Math.max(0, Math.min(limit - 1, value));
-      x = clamp((x ?? innerWidth / 2) + dx * step * 0.95, innerWidth);
-      y = clamp((y ?? innerHeight / 2) + dy * step * 0.95, innerHeight);
-      if (dx || dy || presses.some((edges) => edges[0] || edges[1] || edges[11])) {
+      const chromeAbove = chrome && pointerLayout?.edge === 'top';
+      const minY = chrome && pointerLayout?.edge === 'bottom' ? pointerLayout.boundary : 0;
+      const maxY = chromeAbove ? pointerLayout.boundary - 1 : innerHeight - 1;
+      x = Math.max(0, Math.min(innerWidth - 1, (x ?? innerWidth / 2) + dx * step * 0.95));
+      const previousY = Math.max(minY, Math.min(maxY, y ?? (minY + maxY) / 2));
+      const rawY = previousY + dy * step * 0.95;
+      const crossesEdge = pointerLayout && analogY && (pointerLayout.edge === 'top'
+        ? chrome ? analogY > 0 && rawY > maxY : analogY < 0 && rawY < 0
+        : chrome ? analogY < 0 && rawY < minY : analogY > 0 && rawY > maxY);
+      y = Math.max(minY, Math.min(maxY, rawY));
+      if (crossesEdge && now - handOffAt >= 100) {
+        handOffAt = now;
+        ipcRenderer.send('pointer-handoff', Math.round(x), pointerLayout.edge);
+        return;
+      }
+      if (arrived || dx || dy || presses.some((edges) => edges[0] || edges[1] || edges[11])) {
         showCursor();
         pointer('move');
       }

@@ -79,7 +79,8 @@ The Linux x86-64 installer archive also includes a standalone browser installer.
 
 | Controller | Action |
 | --- | --- |
-| Left stick or D-pad on a webpage | Move the pointer |
+| Left stick | Move the pointer between the webpage and toolbar |
+| D-pad on a webpage | Move the pointer within the webpage |
 | Right stick | Scroll vertically |
 | A or RS (right-stick click) | Left-click or select |
 | D-pad in browser controls | Move focus |
@@ -88,7 +89,7 @@ The Linux x86-64 installer archive also includes a standalone browser installer.
 | LB / RB | Back / forward in the current tab's history |
 | L3 (left-stick click) | Focus the toolbar |
 | Y | Open bookmarks |
-| B | Right-click on a webpage or close a browser panel |
+| B | Right-click a webpage or a tab under the pointer, or close a browser panel |
 
 Use Steam Input's Gamepad layout when playing through Steam. To move the cursor with a trackpad, bind that trackpad to **As Mouse** in the same layout. `Ctrl+L` or `F6` focuses the address bar, `Enter` submits the address, `Esc` returns focus to the webpage, and `F11` toggles fullscreen. `Ctrl+T` opens a tab, `Ctrl+W` closes it, `Ctrl+Tab` switches tabs, and `Ctrl+D` saves or removes the current bookmark.
 

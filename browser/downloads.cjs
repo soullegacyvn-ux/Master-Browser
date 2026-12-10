@@ -3,6 +3,7 @@ const files = require('node:fs/promises');
 const path = require('node:path');
 const { constants: { errno } } = require('node:os');
 const { randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { net } = require('electron');
@@ -14,6 +15,7 @@ const videoFailures = new Set(['video-error', 'video-access', 'video-setup-error
 const driveFailures = new Set(['drive-access', 'drive-unavailable', 'drive-quota', 'drive-timeout', 'drive-network', 'drive-no-file']);
 const fileFailures = new Set(['download-timeout', 'download-network', 'download-access', 'download-changed']);
 const connectionTimeout = 30_000;
+const standardRate = 2 * 1024 * 1024;
 const exec = promisify(execFile);
 const atomicRename = `
 import ctypes, os, sys
@@ -31,6 +33,10 @@ function filenameFromResponse(disposition, url) {
   if (regular) return (regular[1] ?? regular[2]).trim();
   const name = new URL(url).pathname.split('/').pop();
   try { return decodeURIComponent(name); } catch { return name; }
+}
+
+function fileIdentity(info) {
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
 
 async function renameExclusive(source, target) {
@@ -113,7 +119,7 @@ function requestDownload(session, url, signal, range) {
   });
 }
 
-function createDownloads(session, { directory, defaultFolder, update, onStart, youtube }) {
+function createDownloads(session, { directory, defaultFolder, update, onStart, youtube, fullSpeed }) {
   const file = directory && path.join(directory, 'downloads.json');
   let stored;
   try { if (file) stored = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
@@ -241,6 +247,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
     while (true) {
       try {
         await publishExclusive(source, entry.file);
+        try { entry.fileIdentity = fileIdentity(await files.lstat(entry.file, { bigint: true })); } catch {}
         return;
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
@@ -428,15 +435,17 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
   }
 
   function onDownload(event, item, contents) {
-    const name = filename(item.getFilename());
     const drive = driveRequests.get(contents?.id);
+    const name = filename(item.getFilename());
     driveRequests.delete(contents?.id);
     const entry = {
       ...drive,
       id: drive?.id || randomUUID(), name, file: path.join(folder, name), url: webURL(item.getURL()),
       state: 'progressing', received: 0, total: 0, canResume: false, terminal: false, started: drive?.started || Date.now(),
     };
-    const candidate = enhancement(item, contents, entry);
+    // Chromium owns downloads that depend on POST bodies, blob URLs or sign-in.
+    // Standard keeps that connection intact. Premium can try verified parallel GETs.
+    const candidate = fullSpeed() ? enhancement(item, contents, entry) : null;
     let stage;
     let nativeFile;
     try {
@@ -608,12 +617,13 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
   function startDirect(contents, url, { companion } = {}) {
     url = webURL(url);
     if (closed || !url) return;
-    const { setTimeout: delay } = require('node:timers/promises');
+    const accelerated = companion === 'master-keyboard' || fullSpeed();
     const retryLimit = 5;
     const destination = folder;
     let name = filename(filenameFromResponse(null, url));
     const entry = {
       id: randomUUID(), name, file: path.join(destination, name), url, companion,
+      rateLimit: accelerated ? undefined : standardRate,
       state: 'connecting', received: 0, total: 0, canResume: false, terminal: false, started: Date.now(),
     };
     entries.set(entry.id, entry);
@@ -630,6 +640,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
     let paused;
     let wake;
     let stage;
+    let nextChunkAt = performance.now();
 
     function armTimeout() {
       clearTimeout(timeout);
@@ -787,6 +798,13 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
               if (entry.total && chunk.byteLength > entry.total - entry.received) {
                 throw new ChangedDownload('The response exceeded the expected file size');
               }
+              if (!accelerated) {
+                const now = performance.now();
+                // Pace the stream outside network timeouts without interrupting its connection.
+                nextChunkAt = Math.max(nextChunkAt, now - 100) + chunk.byteLength * 1000 / standardRate;
+                if (nextChunkAt > now) await delay(nextChunkAt - now, undefined, { signal: controller.signal });
+                await waitWhilePaused();
+              }
               let written = 0;
               while (written < chunk.byteLength) {
                 const result = await handle.write(chunk, written, chunk.byteLength - written);
@@ -883,7 +901,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       if (response.statusCode === 200 && entry.total > 0 && headers['accept-ranges']?.toLowerCase() !== 'none') {
         validator = strongValidator(headers.etag, headers['last-modified'], headers.date);
       }
-      if (entry.total >= minimumSize && validator && downloadsInParallel.size <= 2) {
+      if (accelerated && entry.total >= minimumSize && validator && downloadsInParallel.size <= 2) {
         registerParallel(entry, { url: address, size: entry.total, validator }, {
           done: () => controller.signal.aborted,
           cancel: abortNetwork,
@@ -906,9 +924,10 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
     const canonical = youtubeVideoURL(url);
     if (!canonical || closed || [...entries.values()].some((entry) =>
       !entry.terminal && entry.kind === 'youtube' && entry.url === canonical)) return;
+    const rateLimit = fullSpeed() ? undefined : standardRate;
     const name = filename(title || new URL(canonical).searchParams.get('v'));
     const entry = {
-      id: randomUUID(), name, file: path.join(folder, name), url: canonical,
+      id: randomUUID(), name, file: path.join(folder, name), url: canonical, rateLimit,
       state: 'video-starting', kind: 'youtube', received: 0, total: 0,
       canResume: false, terminal: false, started: Date.now(),
     };
@@ -937,7 +956,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
         entry.received = Math.max(0, received);
         entry.total = Number.isFinite(total) ? Math.max(0, total) : 0;
         changed();
-      });
+      }, rateLimit);
       if (!child) throw new Error();
     } catch {
       if (stage) clearStage(entry);
@@ -1029,11 +1048,37 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       if (!entry?.terminal) return;
       entries.delete(id);
       if (persist()) {
+        if (entry.staged && entry.state !== 'completed') clearStage(entry);
         changed(true);
         return true;
       }
       entries.set(id, entry);
       return false;
+    },
+    deleteFile(id) {
+      const entry = entries.get(id);
+      if (!entry?.terminal || entry.state !== 'completed' || !entry.fileIdentity || !path.isAbsolute(entry.file) ||
+          path.basename(entry.file) !== entry.name ||
+          [...entries.values()].some((other) => other !== entry && other.file === entry.file &&
+            (!other.terminal || other.started > entry.started))) return 'delete-file-changed';
+      let info;
+      try {
+        info = fs.lstatSync(entry.file, { bigint: true });
+      } catch (error) {
+        if (error.code !== 'ENOENT') return 'delete-file-error';
+      }
+      if (info) {
+        if (!info.isFile() || fileIdentity(info) !== entry.fileIdentity) return 'delete-file-changed';
+        try {
+          fs.unlinkSync(entry.file);
+        } catch (error) {
+          if (error.code !== 'ENOENT') return 'delete-file-error';
+        }
+      }
+      entries.delete(id);
+      const saved = persist();
+      changed(true);
+      return saved ? 'file-deleted' : 'delete-history-error';
     },
     command(action, id) {
       const transfer = downloadsInParallel.get(id);

@@ -18,7 +18,10 @@ type KeyboardRequest = {
 };
 type ChildProps = { children?: ReactNode; route?: string };
 type RunningMenuItemProps = { app?: { app_type?: number; display_name?: string } };
-const syncKeyboard = callable<[string, boolean, number], KeyboardRequest | { menu: true } | { installKeyboard: true } | null>('keyboard_sync');
+type PremiumRequest = { id: string; action: 'checkout' | 'activate' | 'trial'; code?: string };
+const syncKeyboard = callable<[string, boolean, number], KeyboardRequest | { menu: true } | { installKeyboard: true } |
+  { premium: PremiumRequest } | null>('keyboard_sync');
+const premiumReply = callable<[string, boolean, string?], void>('premium_reply');
 const launchBrowser = callable<[], 'opened' | 'missing' | 'no-session' | 'restart-needed' | 'failed'>('open_browser');
 type Shortcut = { launcher: string; directory: string; version: string; icon: string };
 const getShortcut = callable<[], Shortcut | null>('steam_shortcut');
@@ -41,14 +44,33 @@ async function installMasterKeyboard() {
   try {
     const result = await requestCompanionInstall({
       name: 'Master Keyboard',
-      version: '1.2.20',
-      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.20/Master-Keyboard-1.2.20.zip',
-      checksum: '3a50674666cbf30c7e3fa237892cacf2171ef93f0fd9af2e2c4c2a9f803aa26a',
+      version: '1.2.22',
+      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.22/Master-Keyboard-1.2.22.zip',
+      checksum: '0735f91154929ea615f4ab48416f597d202e7dd8415b1ed7e585efcc87c611e0',
     });
     if (result === 'already-installed') toaster.toast({ title: NAME, body: 'Master Keyboard is already installed.' });
   } catch (error) {
     console.debug('[Master Browser] Companion install:', error);
     toaster.toast({ title: NAME, body: 'Could not start the Master Keyboard install in Decky.' });
+  }
+}
+
+async function completePremiumRequest(request: PremiumRequest) {
+  const method = { checkout: 'begin_checkout', activate: 'activate_purchase', trial: 'start_trial' } as const;
+  try {
+    const call = steam.DeckyBackend?.callable?.('loader/call_plugin_method');
+    const command = method[request.action];
+    if (!call || !command) {
+      await premiumReply(request.id, false);
+      return;
+    }
+    const result = request.action === 'activate'
+      ? await call('Master Keyboard', command, request.code)
+      : await call('Master Keyboard', command);
+    const url = request.action === 'checkout' ? result?.url ?? result?.access?.checkout_url : undefined;
+    await premiumReply(request.id, !!result && !result.error, url);
+  } catch {
+    await premiumReply(request.id, false).catch(() => {});
   }
 }
 
@@ -375,6 +397,10 @@ function bridgeKeyboard() {
     try {
       const request = await syncKeyboard(requestId, keyboardOpen, browserApp);
       if (!active || !request) return;
+      if ('premium' in request) {
+        void completePremiumRequest(request.premium);
+        return;
+      }
       if ('installKeyboard' in request) {
         dismissSteamKeyboard(main);
         await installMasterKeyboard();

@@ -173,8 +173,11 @@ def browser_install_healthy(root, version, fingerprint=None):
             return False
         app_files = ("main.cjs", "index.html", "preload.cjs", "ui.js", "style.css",
                      "node_modules/@ghostery/adblocker/package.json")
-        if tuple(map(int, version.split("."))) >= (0, 2, 31):
+        installed_version = tuple(map(int, version.split(".")))
+        if installed_version >= (0, 2, 31):
             app_files += ("hevc-playback.cjs", "hevc-preload.cjs")
+        if installed_version >= (0, 2, 36):
+            app_files += ("context-menu.html", "context-menu.js", "download-access.cjs", "filter-lists/easylist.txt")
         if not all((app / name).is_file() and (app / name).stat().st_size > 0 for name in app_files):
             return False
         if not all(os.access(root / launcher, os.X_OK) for launcher in ("deck-browser", "launch-gaming.sh")):
@@ -337,6 +340,47 @@ class Plugin:
         self.keyboard_status = None
         self.keyboard_visibility = None
         self.served_keyboard_request = None
+        self.pending_premium_request = None
+
+    async def _read_premium_request(self, directory):
+        request_path = directory / "premium-request.json"
+        request = read_runtime_request(request_path)
+        if request is None:
+            return None
+        try:
+            request_path.unlink(missing_ok=True)
+        except OSError:
+            return None
+        request_id, browser_id = request.get("id"), request.get("browserId")
+        action, code = request.get("action"), request.get("code")
+        timestamp, window_id = request.get("time"), request.get("windowId")
+        if (not valid_id(request_id) or not valid_id(browser_id)
+                or action not in ("checkout", "activate", "trial")
+                or type(timestamp) is not int or not 0 <= time.time() * 1000 - timestamp < 1800
+                or type(window_id) is not int or window_id <= 0):
+            return None
+        if action == "activate" and (not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9 -]{1,60}", code)):
+            return None
+        browser = read_runtime_request(directory / "browser-window.json")
+        if browser != {"id": browser_id, "windowId": window_id}:
+            return None
+        if not await asyncio.to_thread(has_gaming_focus, window_id):
+            return None
+        self.pending_premium_request = (request_id, browser_id, time.monotonic() + 34)
+        return {"id": request_id, "action": action, "code": code if action == "activate" else None}
+
+    async def premium_reply(self, request_id, ok, url=None):
+        directory = runtime_directory()
+        pending = self.pending_premium_request
+        if directory is None or not pending or pending[0] != request_id or pending[2] < time.monotonic():
+            return
+        if url is not None and (not isinstance(url, str) or not re.fullmatch(
+                r"https://master-keyboard\.soullegacyvn\.workers\.dev/checkout/device\?id=[a-f0-9]{32}", url)):
+            ok, url = False, None
+        self.pending_premium_request = None
+        write_json(directory / f"premium-{request_id}.json", {
+            "id": request_id, "browserId": pending[1], "ok": ok is True, "url": url
+        })
 
     async def steam_shortcut(self):
         root = Path.home() / "Applications" / "DeckBrowser"
@@ -403,6 +447,9 @@ class Plugin:
         visible = visible is True
         browser_app = browser_app if type(browser_app) is int and 0 < browser_app <= 0xffffffff else 0
         await self._publish_keyboard_visibility(directory, visible, bool(browser_app))
+        premium = await self._read_premium_request(directory)
+        if premium is not None:
+            return {"premium": premium}
         menu_path = directory / "menu.json"
         menu = read_runtime_request(menu_path)
         if menu is not None:

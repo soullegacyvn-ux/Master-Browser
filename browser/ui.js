@@ -5,6 +5,8 @@ const toolbarAddress = document.querySelector('#toolbar-address');
 const toolbarStatus = document.querySelector('#toolbar-status');
 const navigation = document.querySelector('#browser-navigation');
 const bookmarkLinks = document.querySelector('#bookmark-links');
+const downloadSpeedUpgrade = document.querySelector('#download-speed-upgrade');
+const premiumIndicator = document.querySelector('#premium-indicator');
 const status = document.querySelector('#status');
 const panelStatus = document.querySelector('#panel-status');
 const resume = document.querySelector('#resume');
@@ -20,6 +22,7 @@ let currentState;
 let notice;
 let currentLanguage = 'en';
 let clearSiteOrigin;
+let deleteDownloadId;
 
 const translations = {
   en: {
@@ -46,7 +49,6 @@ const translations = {
     bookmarkBar: 'Bookmarks bar',
     closeTab: 'Close tab', saveBookmark: 'Save current page', removeBookmark: 'Remove bookmark',
     emptyBookmarks: 'Save a page to open it here.', searchEngine: 'Search engine',
-    'page-menu': 'Page menu', openLink: 'Open link in new tab', copyLink: 'Copy link', copy: 'Copy', paste: 'Paste',
     preferencesError: 'Could not save your changes.',
     'video-starting': 'Getting the video…', 'video-error': 'Could not download this video',
     'video-access': 'YouTube is asking for verification or sign-in',
@@ -64,18 +66,39 @@ const translations = {
     'drive-no-file': 'Google Drive returned no file. Check the link or sharing permissions.',
     'drive-try-again': 'Use the Download button on this page to try again.',
     videos: 'Videos on this page',
-    adblockOn: 'Ads and pop-ups are blocked automatically.',
+    adblockOn: 'Advertising pop-ups are blocked.',
+    adblockLocked: 'Pop-up ad blocking is included in Premium.',
+    premium: 'Premium', premiumActive: 'Premium active', premiumTrial: 'Premium trial active',
+    premiumDetails: 'Master Keyboard Premium unlocks full download speed, multiple connections when supported, and pop-up ad blocking.',
+    standardDownloads: 'Standard speed. Direct transfers are limited to 2 MiB/s. Website-managed downloads use Chromium’s normal connection.',
+    fasterDownloads: 'Get faster downloads',
+    unlockDownloadSpeed: 'Unlock Premium to download at full speed',
+    unlockPremium: 'Unlock Premium', tryPremium: 'Start 24-hour trial',
+    manageInGamingMode: 'Open Master Browser from Steam Gaming Mode with Master Keyboard installed to activate Premium here.',
+    premiumRestore: 'Restore purchase', licenseKey: 'License key', activateLicense: 'Activate license',
+    recoverByEmail: 'Recover by receipt email', purchaseLoading: 'Connecting to Master Keyboard…',
+    masterKeyboardTip: 'Use Master Keyboard for touch typing in Steam Gaming Mode.',
+    plasmaTip: 'Use Master Keyboard Plasma for touch typing in KDE Plasma Desktop Mode.',
+    keyboardCompanions: 'On-screen keyboards',
+    viewPlasma: 'View Plasma Keyboard',
+    'premium-store-error': 'Could not reach Master Keyboard Premium. Try again from Gaming Mode.',
+    'premium-invalid-key': 'Enter the license key from your Master Keyboard receipt.',
+    'premium-activate-error': 'Could not activate this key. Check it or recover the purchase by receipt email.',
     on: 'On', off: 'Off', popupCount: 'Pop-ups blocked on this page: {count}',
-    adblockUnavailable: 'Network filters unavailable', pasteDownload: 'Paste & download',
+    pasteDownload: 'Paste & download',
     documentsFolder: 'Documents', desktopFolder: 'Desktop', folderPath: 'Folder path', goToFolder: 'Go',
     systemFolder: 'System picker',
     lookingForVideos: 'Looking for video files…', noVideos: 'No downloadable video found. Play the video and try again.',
     downloads: 'Downloads', activeDownloads: 'Downloads ({count} active)', 'download-folder': 'Choose folder', downloadLink: 'Download link',
-    downloadURL: 'File URL', addDownload: 'Download link', saveTo: 'Save to', noDownloads: 'No downloads yet.',
+    downloadURL: 'File URL', addDownload: 'Download', saveTo: 'Save to', noDownloads: 'No downloads yet.',
     selectFolder: 'Use this folder', parentFolder: 'Up one level', homeFolder: 'Home folder',
     defaultFolder: 'Downloads folder', folderUnavailable: 'This folder is unavailable.',
     pause: 'Pause', resumeDownload: 'Resume', cancel: 'Cancel', retry: 'Retry',
     removeDownload: 'Remove', removeDownloadEntry: 'Remove from downloads',
+    deleteFile: 'Delete file', confirmDeleteFile: 'Permanently delete this file from disk?',
+    'file-deleted': 'File deleted from disk.', 'delete-file-error': 'Could not delete the file from disk.',
+    'delete-file-changed': 'This file has changed since it was downloaded. Check it in its folder.',
+    'delete-history-error': 'The file was deleted, but the download history could not be updated.',
     connections: '{count} connections', showFile: 'Show in folder', progressing: 'Downloading',
     retrying: 'Reconnecting…', paused: 'Paused', completed: 'Complete',
     connecting: 'Connecting…', saving: 'Saving…',
@@ -110,7 +133,6 @@ const translations = {
     bookmarkBar: 'Thanh dấu trang',
     closeTab: 'Đóng tab', saveBookmark: 'Lưu trang hiện tại', removeBookmark: 'Xóa dấu trang',
     emptyBookmarks: 'Lưu một trang để mở lại tại đây.', searchEngine: 'Công cụ tìm kiếm',
-    'page-menu': 'Menu trang', openLink: 'Mở liên kết trong tab mới', copyLink: 'Sao chép liên kết', copy: 'Sao chép', paste: 'Dán',
     preferencesError: 'Không thể lưu thay đổi.',
     'video-starting': 'Đang nhận video…', 'video-error': 'Không tải được video này',
     'video-access': 'YouTube yêu cầu xác minh hoặc đăng nhập',
@@ -128,18 +150,39 @@ const translations = {
     'drive-no-file': 'Google Drive chưa gửi tệp. Hãy kiểm tra đường dẫn hoặc quyền chia sẻ.',
     'drive-try-again': 'Bấm nút Tải xuống trên trang này để thử lại.',
     videos: 'Video trên trang',
-    adblockOn: 'Quảng cáo và pop-up được chặn tự động.',
+    adblockOn: 'Cửa sổ bật lên quảng cáo đang được chặn.',
+    adblockLocked: 'Chặn pop-up quảng cáo là tính năng Premium.',
+    premium: 'Premium', premiumActive: 'Đã mở khóa Premium', premiumTrial: 'Đang dùng thử Premium',
+    premiumDetails: 'Master Keyboard Premium mở tốc độ tải tối đa, tải nhiều kết nối khi máy chủ hỗ trợ và chặn pop-up quảng cáo.',
+    standardDownloads: 'Tốc độ chuẩn. Tải trực tiếp tối đa 2 MiB/s. Tệp do trang web quản lý dùng kết nối thông thường của Chromium.',
+    fasterDownloads: 'Tải nhanh hơn',
+    unlockDownloadSpeed: 'Mở Premium để tải ở tốc độ tối đa',
+    unlockPremium: 'Mở khóa Premium', tryPremium: 'Dùng thử 24 giờ',
+    manageInGamingMode: 'Mở Master Browser từ Steam Gaming Mode và cài Master Keyboard để kích hoạt Premium tại đây.',
+    premiumRestore: 'Khôi phục giao dịch', licenseKey: 'Mã bản quyền', activateLicense: 'Kích hoạt mã',
+    recoverByEmail: 'Khôi phục bằng email trên biên nhận', purchaseLoading: 'Đang kết nối Master Keyboard…',
+    masterKeyboardTip: 'Dùng Master Keyboard để gõ cảm ứng trong Steam Gaming Mode.',
+    plasmaTip: 'Dùng Master Keyboard Plasma để gõ cảm ứng trong chế độ Desktop KDE Plasma.',
+    keyboardCompanions: 'Bàn phím trên màn hình',
+    viewPlasma: 'Xem Plasma Keyboard',
+    'premium-store-error': 'Không kết nối được Master Keyboard Premium. Hãy thử lại trong Gaming Mode.',
+    'premium-invalid-key': 'Nhập mã bản quyền trên biên nhận Master Keyboard.',
+    'premium-activate-error': 'Không kích hoạt được mã. Hãy kiểm tra lại hoặc khôi phục bằng email trên biên nhận.',
     on: 'Bật', off: 'Tắt', popupCount: 'Số pop-up đã chặn trên trang: {count}',
-    adblockUnavailable: 'Chưa tải được bộ lọc mạng', pasteDownload: 'Dán và tải',
+    pasteDownload: 'Dán và tải',
     documentsFolder: 'Tài liệu', desktopFolder: 'Màn hình nền', folderPath: 'Đường dẫn thư mục', goToFolder: 'Đi',
     systemFolder: 'Chọn bằng hệ thống',
     lookingForVideos: 'Đang tìm tệp video…', noVideos: 'Chưa thấy video tải được. Hãy bật phát video rồi thử lại.',
     downloads: 'Tải xuống', activeDownloads: 'Tải xuống ({count} đang tải)', 'download-folder': 'Chọn thư mục', downloadLink: 'Link tải',
-    downloadURL: 'Địa chỉ tệp', addDownload: 'Tải từ liên kết', saveTo: 'Lưu vào', noDownloads: 'Chưa có lượt tải.',
+    downloadURL: 'Địa chỉ tệp', addDownload: 'Tải xuống', saveTo: 'Lưu vào', noDownloads: 'Chưa có lượt tải.',
     selectFolder: 'Dùng thư mục này', parentFolder: 'Lên một cấp', homeFolder: 'Thư mục cá nhân',
     defaultFolder: 'Thư mục tải xuống', folderUnavailable: 'Không truy cập được thư mục này.',
     pause: 'Tạm dừng', resumeDownload: 'Tiếp tục', cancel: 'Hủy', retry: 'Thử lại',
     removeDownload: 'Xóa mục', removeDownloadEntry: 'Xóa khỏi danh sách tải',
+    deleteFile: 'Xóa tệp', confirmDeleteFile: 'Xóa vĩnh viễn tệp này khỏi ổ đĩa?',
+    'file-deleted': 'Đã xóa tệp khỏi ổ đĩa.', 'delete-file-error': 'Không thể xóa tệp khỏi ổ đĩa.',
+    'delete-file-changed': 'Tệp đã thay đổi từ lúc tải. Hãy kiểm tra trong thư mục lưu.',
+    'delete-history-error': 'Đã xóa tệp nhưng không thể cập nhật lịch sử tải xuống.',
     connections: '{count} luồng', showFile: 'Mở thư mục', progressing: 'Đang tải',
     retrying: 'Đang kết nối lại…', paused: 'Đã tạm dừng', completed: 'Hoàn tất',
     connecting: 'Đang kết nối…', saving: 'Đang lưu…',
@@ -200,6 +243,12 @@ function updateStatus() {
     : keyboardDownload.disabled ? copy.findingRelease : copy.downloadKeyboard;
   document.querySelector('#open-downloads').setAttribute('aria-label',
     downloadCount ? copy.activeDownloads.replace('{count}', downloadCount) : copy.downloads);
+  downloadSpeedUpgrade.hidden = !currentState?.standardDownloadActive ||
+    currentState.panel === 'downloads' || currentState.panel === 'premium';
+  premiumIndicator.hidden = !currentState?.premium;
+  const premiumLabel = currentState?.premiumAccess === 'trial' ? copy.premiumTrial : copy.premiumActive;
+  premiumIndicator.setAttribute('aria-label', 'PRO · ' + premiumLabel);
+  premiumIndicator.title = premiumLabel;
   document.querySelector('#download-current').hidden = !currentState?.canDownloadDriveFile || !currentState.visible;
 }
 
@@ -320,12 +369,14 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
   } else if (accept && focused === address) {
     if (address.value.trim()) address.form.requestSubmit();
     else window.deck.action('address', true);
-  } else if (accept && (focused.id === 'download-url' || focused.id === 'folder-path')) {
+  } else if (accept && ['download-url', 'folder-path', 'premium-license'].includes(focused.id)) {
     window.deck.showSteamKeyboard();
   } else if (accept && controls.includes(focused)) {
     focused.click();
   } else if (currentState?.panel && (left || right || up || down) && scope.contains(focused)) {
-    const groups = [...scope.querySelectorAll('.panel-header, #panel-controls, .panel-row, .download-row, .settings-row')]
+    const controlRows = scope.querySelector('#panel-controls [data-control-row]')
+      ? '#panel-controls [data-control-row]' : '#panel-controls';
+    const groups = [...scope.querySelectorAll(`.panel-header, ${controlRows}, .panel-row, .download-row, .settings-row, .premium-restore`)]
       .map((row) => [...row.querySelectorAll('button:enabled, input:enabled')])
       .filter((row) => row.length);
     const cardRows = new Map();
@@ -374,7 +425,9 @@ function renderPanel() {
   const state = currentState;
   const kind = state?.panel;
   if (kind !== 'settings') clearSiteOrigin = undefined;
+  if (kind !== 'downloads') deleteDownloadId = undefined;
   panel.hidden = !kind;
+  panel.dataset.kind = kind || '';
   home.hidden = !!kind || !!state?.visible;
   navigation.hidden = !state?.visible;
   document.body.dataset.navigation = navigation.hidden ? 'hidden' : 'shown';
@@ -393,11 +446,12 @@ function renderPanel() {
   const marked = state.bookmarks.some((item) => item.url === state.url);
   const content = {
     tabs: [state.tabs, state.activeId], bookmarks: [state.bookmarks, state.url, state.private],
-    settings: [state.engine, state.adblockAvailable, state.blockedPopups, state.videoButton,
+    settings: [state.engine, state.premium, state.blockedPopups, state.videoButton,
       state.fullscreen, state.toolbarPosition, state.theme, state.private, state.url, state.canClearSite,
       state.clearingSite, state.steamMenu, clearSiteOrigin],
-    downloads: [state.downloads, state.downloadFolder], 'download-folder': state.folderView, videos: state.videoSearch,
-    'page-menu': [state.pageMenu, state.back, state.forward],
+    downloads: [state.downloads, state.downloadFolder, state.premium, state.standardDownloadActive, deleteDownloadId],
+    premium: [state.premiumAccess, state.purchasePending, state.canManagePremium, state.showKeyboardDownload, state.installKeyboardInDecky],
+    'download-folder': state.folderView, videos: state.videoSearch,
   };
   const signature = JSON.stringify([kind, currentLanguage, content[kind]]);
   if (signature === panelSignature) return;
@@ -409,7 +463,7 @@ function renderPanel() {
   const removeSelector = '[data-panel-control^="remove-download-"]';
   const previousRemoveIndex = [...items.querySelectorAll(removeSelector)].indexOf(document.activeElement);
   document.querySelector('#panel-title').textContent = copy[kind];
-  const controlsKey = JSON.stringify([kind, currentLanguage, state.downloadFolder]);
+  const controlsKey = JSON.stringify([kind, currentLanguage, state.downloadFolder, state.premium]);
   const keepControls = kind === 'downloads' && controls.dataset.key === controlsKey;
   const draft = controls.querySelector('#download-url')?.value;
   if (!keepControls) controls.replaceChildren();
@@ -451,17 +505,7 @@ function renderPanel() {
     items.append(item);
   }
 
-  if (kind === 'page-menu') {
-    const menu = state.pageMenu;
-    const options = [
-      [menu?.link, copy.openLink, 'open-link'], [menu?.link, copy.copyLink, 'copy-link'],
-      [menu?.copy, copy.copy, 'copy'], [menu?.paste, copy.paste, 'paste'],
-      [state.back, copy.back, 'back'], [state.forward, copy.forward, 'forward'], [true, copy.reload, 'reload'],
-    ];
-    for (const [enabled, label, command] of options) {
-      if (enabled) row(button(label, command, () => window.deck.action('page-menu-command', command), !items.childElementCount));
-    }
-  } else if (kind === 'tabs') {
+  if (kind === 'tabs') {
     controls.append(button(copy.newTab, 'new-tab', () => window.deck.action('new-tab')));
     for (const tab of state.tabs) {
       const selectTab = button(tabLabel(tab, copy), 'tab-' + tab.id,
@@ -504,10 +548,100 @@ function renderPanel() {
         () => window.deck.action('remove-bookmark', entry.url));
       row(open, remove);
     }
+  } else if (kind === 'premium') {
+    const offer = document.createElement('div');
+    offer.className = 'premium-offer';
+    if (state.premiumAccess) {
+      const access = document.createElement('strong');
+      access.textContent = state.premiumAccess === 'paid' ? copy.premiumActive : copy.premiumTrial;
+      offer.append(access);
+    }
+    offer.append(hint(copy.premiumDetails));
+    controls.append(offer);
+    if (state.canManagePremium && state.premiumAccess !== 'paid') {
+      const actions = document.createElement('div');
+      actions.className = 'premium-offer-actions';
+      const buy = button(copy.unlockPremium, 'buy-premium', () => window.deck.action('premium-checkout'), true);
+      buy.classList.add('panel-primary-button');
+      buy.disabled = state.purchasePending;
+      actions.append(buy);
+      if (state.premiumAccess !== 'trial') {
+        const trial = button(copy.tryPremium, 'try-premium', () => window.deck.action('premium-trial'));
+        trial.disabled = state.purchasePending;
+        actions.append(trial);
+      }
+      offer.append(actions);
+      const restore = document.createElement('form');
+      restore.className = 'premium-restore';
+      const heading = document.createElement('h3');
+      heading.textContent = copy.premiumRestore;
+      const input = document.createElement('input');
+      input.id = 'premium-license';
+      input.dataset.panelControl = 'premium-license';
+      input.autocomplete = 'off';
+      input.maxLength = 60;
+      input.type = 'password';
+      input.placeholder = copy.licenseKey;
+      input.setAttribute('aria-label', copy.licenseKey);
+      const activate = document.createElement('button');
+      activate.type = 'submit';
+      activate.textContent = copy.activateLicense;
+      activate.dataset.panelControl = 'activate-license';
+      activate.disabled = state.purchasePending;
+      const recover = button(copy.recoverByEmail, 'recover-email', () => window.deck.action('premium-recover'));
+      recover.disabled = state.purchasePending;
+      restore.append(heading, input, activate, recover);
+      restore.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (input.value.trim() && !state.purchasePending) window.deck.action('premium-activate', input.value);
+      });
+      items.append(restore);
+    } else if (!state.premium) offer.append(hint(copy.manageInGamingMode));
+    if (state.purchasePending) offer.append(hint(copy.purchaseLoading));
+
+    const companions = document.createElement('section');
+    companions.className = 'premium-companions';
+    const title = document.createElement('h3');
+    title.textContent = copy.keyboardCompanions;
+    companions.append(title);
+    for (const [name, description, link] of [
+      ['Master Keyboard', copy.masterKeyboardTip, state.showKeyboardDownload &&
+        button(state.installKeyboardInDecky ? copy.installKeyboard : copy.downloadKeyboard,
+          'install-keyboard', () => window.deck.action('download-master-keyboard'))],
+      ['Master Keyboard Plasma', copy.plasmaTip, button(copy.viewPlasma, 'view-plasma', () => window.deck.action('plasma-page'))],
+    ]) {
+      const companion = document.createElement('div');
+      companion.className = 'panel-row premium-companion';
+      const info = document.createElement('div');
+      const nameLabel = document.createElement('strong');
+      nameLabel.textContent = name;
+      info.append(nameLabel, hint(description));
+      companion.append(info);
+      if (link) companion.append(link);
+      companions.append(companion);
+    }
+    items.append(companions);
   } else if (kind === 'downloads') {
+    if (!keepControls && !state.premium) {
+      const tier = document.createElement('div');
+      tier.className = 'download-tier';
+      tier.dataset.controlRow = '';
+      tier.append(hint(copy.standardDownloads),
+        button(copy.fasterDownloads, 'download-premium', () => window.deck.action('panel', 'premium')));
+      controls.append(tier);
+    }
+    const upgrade = controls.querySelector('[data-panel-control="download-premium"]');
+    if (upgrade) {
+      const label = state.standardDownloadActive ? copy.unlockDownloadSpeed : copy.fasterDownloads;
+      if (upgrade.textContent !== label) upgrade.textContent = label;
+      upgrade.classList.toggle('download-speed-cta', !!state.standardDownloadActive);
+    }
     if (!keepControls) {
+      const tools = document.createElement('div');
+      tools.className = 'download-tools';
       const folder = document.createElement('div');
       folder.className = 'download-location';
+      folder.dataset.controlRow = '';
       const location = document.createElement('div');
       const label = document.createElement('strong');
       label.textContent = copy.saveTo;
@@ -515,10 +649,11 @@ function renderPanel() {
       destination.className = 'download-path';
       location.append(label, destination);
       folder.append(location,
-        button(copy['download-folder'], 'choose-folder', () => window.deck.action('download-folder'), true));
-      controls.append(folder);
+        button(copy['download-folder'], 'choose-folder', () => window.deck.action('download-folder')),
+        button(copy.downloadFromPage, 'find-videos', () => window.deck.action('find-videos')));
       const form = document.createElement('form');
       form.className = 'download-form';
+      form.dataset.controlRow = '';
       const input = document.createElement('input');
       input.id = 'download-url';
       input.dataset.panelControl = 'download-url';
@@ -530,6 +665,8 @@ function renderPanel() {
       const submit = document.createElement('button');
       submit.type = 'submit';
       submit.dataset.panelControl = 'start-download';
+      submit.dataset.primary = '';
+      submit.className = 'panel-primary-button';
       submit.textContent = copy.addDownload;
       form.append(input, submit, button(copy.pasteDownload, 'paste-download',
         () => window.deck.action('download-paste')));
@@ -539,7 +676,8 @@ function renderPanel() {
         window.deck.action('download-url', input.value);
         input.value = '';
       });
-      controls.append(form, button(copy.downloadFromPage, 'find-videos', () => window.deck.action('find-videos')));
+      tools.append(form, folder);
+      controls.append(tools);
     }
     controls.querySelector('[data-panel-control=find-videos]').disabled = !state.url;
     const existingRows = new Map([...items.children].map((row) => [row.dataset.downloadId, row]));
@@ -591,16 +729,28 @@ function renderPanel() {
 
       const commands = new Map();
       const command = (action, label, name = action + entry.id) => commands.set(name, [action, copy[label]]);
-      if (entry.terminal) {
+      let confirmation = details.querySelector('.delete-download-confirm');
+      if (deleteDownloadId === entry.id && entry.state === 'completed') {
+        if (!confirmation) {
+          confirmation = hint('');
+          confirmation.className = 'delete-download-confirm';
+          details.append(confirmation);
+        }
+        confirmation.textContent = copy.confirmDeleteFile + ' ' + entry.file;
+        command('keep-file', 'cancel');
+        command('delete', 'deleteFile');
+      } else if (entry.terminal) {
         if (entry.state === 'completed') command('reveal', 'showFile');
         else if (entry.url) command('retry', 'retry');
-        command('remove', 'removeDownload', 'remove-download-' + entry.id);
+        if (entry.state === 'completed' && entry.fileIdentity) command('confirm-delete', 'deleteFile');
+        else command('remove', 'removeDownload', 'remove-download-' + entry.id);
       } else if (entry.state !== 'saving') {
         if (entry.state === 'drive-confirm') command('confirm', 'driveConfirmInTab');
         else if (['progressing', 'retrying'].includes(entry.state) && entry.kind !== 'youtube') command('pause', 'pause');
         else if (entry.canResume) command('resume', 'resumeDownload');
         command('cancel', 'cancel');
       }
+      if (deleteDownloadId !== entry.id) confirmation?.remove();
       const buttons = new Map();
       for (const control of [...row.children].slice(1)) {
         const name = control.dataset.panelControl;
@@ -609,8 +759,22 @@ function renderPanel() {
       }
       let previousButton = details;
       for (const [name, [action, label]] of commands) {
-        const control = buttons.get(name) || button(label, name,
-          () => window.deck.action('download-' + action, entry.id));
+        const control = buttons.get(name) || button(label, name, () => {
+          if (action === 'confirm-delete' || action === 'keep-file') {
+            deleteDownloadId = action === 'confirm-delete' ? entry.id : undefined;
+            renderPanel();
+            const next = (deleteDownloadId ? 'keep-file' : 'confirm-delete') + entry.id;
+            row.querySelector(`[data-panel-control="${CSS.escape(next)}"]`)?.focus();
+          } else {
+            if (action === 'delete') {
+              deleteDownloadId = undefined;
+              renderPanel();
+              row.querySelector('button')?.focus();
+            }
+            window.deck.action('download-' + action, entry.id);
+          }
+        });
+        control.classList.toggle('delete-file', action === 'delete');
         if (label !== control.textContent) control.textContent = label;
         if (action === 'remove') control.setAttribute('aria-label', copy.removeDownloadEntry + ' · ' + title.textContent);
         if (previousButton.nextElementSibling !== control) row.insertBefore(control, previousButton.nextElementSibling);
@@ -624,7 +788,11 @@ function renderPanel() {
       if (row === nextRow) nextRow = nextRow.nextElementSibling;
       else items.insertBefore(row, nextRow);
     }
-    if (!rows.length) items.append(hint(copy.noDownloads));
+    if (!rows.length) {
+      const empty = hint(copy.noDownloads);
+      empty.className = 'download-empty';
+      items.append(empty);
+    }
   } else if (kind === 'videos') {
     const result = state.videoSearch;
     if (result?.pending) items.append(hint(copy.lookingForVideos));
@@ -733,8 +901,9 @@ function renderPanel() {
       }));
 
     const privacy = group(copy.privacy);
-    privacy.append(hint(state.adblockAvailable ? copy.adblockOn : copy.adblockUnavailable));
-    if (state.blockedPopups) privacy.append(hint(copy.popupCount.replace('{count}', state.blockedPopups)));
+    setting(privacy, state.premium ? copy.adblockOn : copy.adblockLocked,
+      [button(copy.premium, 'settings-premium', () => window.deck.action('panel', 'premium'))]);
+    if (state.premium && state.blockedPopups) privacy.append(hint(copy.popupCount.replace('{count}', state.blockedPopups)));
     setting(privacy, copy.privateSession, [
       button(state.private ? copy.newRegularTab : copy.newPrivateTab, 'private-mode',
         () => window.deck.action(state.private ? 'new-regular-tab' : 'new-private-tab')),

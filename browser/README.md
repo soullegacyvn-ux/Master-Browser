@@ -17,7 +17,7 @@ Linux controller auto-detection uses Python 3 and the SDL2 runtime (`libSDL2-2.0
 
 ## Shields and restoring tabs
 
-Ad, tracker and pop-up blocking is always enabled. Master Browser uses the bundled EasyList and EasyPrivacy snapshots for network requests and page-specific hiding rules. **Settings → Privacy** shows the protection status and blocked pop-up count.
+Master Keyboard Premium unlocks pop-up ad blocking in Master Browser. The browser uses the bundled EasyList pop-up rules and checks whether the active page opened a window after a user action. **Settings → Privacy** shows the protection status and blocked pop-up count.
 
 Open regular tabs and the selected regular tab are saved locally and restored at startup. Chromium keeps persistent cookies and site storage in the local profile. Use **Settings → Privacy → Clear website data** to clear the current website's storage and cookies. Cookies can share a registrable domain, so the confirmation explains the potential sign-out scope.
 
@@ -35,11 +35,15 @@ On a touchscreen, drag a finger to scroll and tap links, browser controls, or te
 
 ## Tabs, bookmarks, and search
 
-Tabs stay visible above the address bar. Select a tab to switch to it or select its **×** to close it. Select **+** beside the tabs, or click the right stick (**R3**), to open a blank tab. The keyboard opens when you choose to search. Open **All tabs** or press **View / Back** to see a grid of tab previews. Use the D-pad and **A** to select a tab, or use **LB / RB** to switch directly. Open saved pages directly from the bookmarks bar below the address bar. Select **Bookmarks** on that row or press **Y** to save the current page or remove a bookmark. In **Settings**, choose Google, DuckDuckGo, Bing, or Cốc Cốc. Google is selected by default. Bookmarks and your search engine choice are saved locally.
+Tabs stay visible above the address bar. Select a tab to switch to it or select its **×** to close it. Select **+** beside the tabs to open a blank tab. The keyboard opens when you choose to search. Open **All tabs** or press **View / Back** to see a grid of tab previews. Use the D-pad and **A** to select a tab. **LB / RB** navigate the current tab’s history. Open saved pages directly from the bookmarks bar below the address bar. Select **Bookmarks** on that row or press **Y** to save the current page or remove a bookmark. In **Settings**, choose Google, DuckDuckGo, Bing, or Cốc Cốc. Google is selected by default. Bookmarks and your search engine choice are saved locally.
 
 ## Downloads
 
-Open **Downloads** on the toolbar or press `Ctrl+J`. Normal website downloads appear here automatically, including downloads started by the website’s Download button after any sign-in or confirmation. Selecting a direct archive or installer link also starts a download. To download a file from an HTTP(S) link, paste it into the download link field and select **Download**. The manager shows progress and provides pause, resume, cancel, retry, and **Show in folder** where applicable. **Remove** clears a finished entry from the list and keeps the downloaded file.
+Open **Downloads** on the toolbar or press `Ctrl+J`. Paste a file URL into Downloads or use the website’s download button. The manager shows progress and offers pause, resume, cancel, retry and **Show in folder** where applicable. Select **Delete file** on a completed transfer and confirm to remove it from disk.
+
+Standard downloads use one connection. Master Browser limits direct file and video transfers to 2 MiB/s in Standard. Website-managed transfers keep Chromium’s connection. Master Keyboard Premium removes the speed limit and enables up to four connections when the server supports verified range requests. Transfers already in progress keep their settings.
+
+Choose **Get faster downloads** in Downloads to open checkout, start an available trial or restore a purchase inside Master Browser in Gaming Mode. The same Master Keyboard entitlement applies to both plugins.
 
 Select **Download video** in the lower-right corner of the player. You can hide this button in **Settings → Video** or use **Downloads → Download video on this page**. The playing direct video or the only matching file downloads immediately. If several files are found and there is no clear match, choose one from the list. Regular MP4 and WebM videos can also be detected when the page adds a player after loading.
 

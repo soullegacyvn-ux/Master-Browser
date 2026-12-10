@@ -22,6 +22,7 @@ function createSteamKeyboard(windowId) {
   const menuPath = path.join(directory, 'menu.json');
   const browserId = randomUUID();
   const previewPath = path.join(directory, 'preview-' + browserId + '.sock');
+  const premiumPath = path.join(directory, 'premium-request.json');
   let current;
   let previewServer;
 
@@ -115,6 +116,29 @@ function createSteamKeyboard(windowId) {
     },
     requestSteamMenu: () => writeRequest(menuPath, { time: Date.now() }),
     requestMasterKeyboardInstall: () => writeRequest(menuPath, { action: 'install-keyboard', time: Date.now(), windowId }),
+    async requestPremium(action, code) {
+      const id = randomUUID();
+      const reply = path.join(directory, 'premium-' + id + '.json');
+      if (!writeRequest(premiumPath, { id, browserId, action, code, windowId, time: Date.now() })) return null;
+      const expires = performance.now() + 35_000;
+      try {
+        while (performance.now() < expires) {
+          try {
+            const data = JSON.parse(fs.readFileSync(reply, 'utf8'));
+            return data.id === id && data.browserId === browserId ? data : null;
+          } catch (error) {
+            if (error.code !== 'ENOENT') return null;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 180));
+        }
+      } finally {
+        try { fs.unlinkSync(reply); } catch {}
+        try {
+          if (JSON.parse(fs.readFileSync(premiumPath, 'utf8')).id === id) fs.unlinkSync(premiumPath);
+        } catch {}
+      }
+      return null;
+    },
     request(bounds, multiline) {
       if (this.state()) return true;
       const request = { id: randomUUID(), time: Date.now(), windowId, bounds, multiline };

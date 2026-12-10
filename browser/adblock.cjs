@@ -1,62 +1,39 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const types = { mainFrame: 'main_frame', subFrame: 'sub_frame', xhr: 'xmlhttprequest', cspReport: 'csp_report' };
-let compiledFilters;
+let popupRules;
 
-function hostname(url) {
-  try { return new URL(url).hostname; } catch { return ''; }
-}
-
-function loadFilters() {
-  if (compiledFilters) return compiledFilters;
+function getPopupRules() {
+  if (popupRules !== undefined) return popupRules;
   try {
     const { FiltersEngine, Request } = require('@ghostery/adblocker');
-    const rules = ['easylist.txt', 'easyprivacy.txt']
-      .map((name) => fs.readFileSync(path.join(__dirname, 'filter-lists', name), 'utf8')).join('\n');
-    compiledFilters = { engine: FiltersEngine.parse(rules, { loadExtendedSelectors: false }), Request };
-  } catch (error) {
-    console.error('Could not start ad blocking:', error.message);
+    const lines = fs.readFileSync(path.join(__dirname, 'filter-lists', 'easylist.txt'), 'utf8').split(/\r?\n/);
+    const rules = [];
+    for (const line of lines) {
+      if (!line || line.startsWith('!') || !/,(?:popup)(?:,|$)|\$popup(?:,|$)/.test(line)) continue;
+      const separator = line.lastIndexOf('$');
+      const options = line.slice(separator + 1).split(',');
+      // The rule is being evaluated against a top-level popup, independently of site network traffic.
+      const kept = options.filter((option) => option !== 'popup' && option !== 'subdocument' && option !== 'document');
+      rules.push(line.slice(0, separator) + (kept.length ? '$' + kept.join(',') : ''));
+    }
+    popupRules = { engine: FiltersEngine.parse(rules.join('\n'), { loadExtendedSelectors: false }), Request };
+  } catch {
+    popupRules = null;
   }
-  return compiledFilters;
+  return popupRules;
 }
 
-function createAdblock(browsing, { sourceURL }) {
-  // Only the bundled rules are reused. Each partition has its own request hook and source lookup.
-  const { engine, Request } = loadFilters() || {};
-  if (engine) {
-    browsing.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
-      if (!details.webContentsId || details.resourceType === 'mainFrame') return callback({});
-      try {
-        const request = Request.fromRawDetails({
-          url: details.url,
-          sourceUrl: details.initiatorOrigin || details.referrer || sourceURL(details.webContentsId) || '',
-          type: types[details.resourceType] || details.resourceType,
-        });
-        const result = engine.match(request);
-        callback(result.match ? { cancel: true } : {});
-      } catch {
-        callback({});
-      }
-    });
+function isAdvertisingPopup(url, sourceUrl) {
+  if (!sourceUrl || !url || url === 'about:blank') return false;
+  const rules = getPopupRules();
+  if (!rules) return false;
+  try {
+    const request = rules.Request.fromRawDetails({ url, sourceUrl, type: 'other' });
+    return rules.engine.match(request).match;
+  } catch {
+    return false;
   }
-  return {
-    available: !!engine,
-    decorate(contents) {
-      const url = contents.getURL();
-      const host = hostname(url);
-      if (!engine || !host) return;
-      try {
-        const request = Request.fromRawDetails({ url, type: 'main_frame' });
-        const { styles } = engine.getCosmeticsFilters({
-          url, hostname: host, domain: request.domain, getRulesFromDOM: false,
-          getInjectionRules: false, getExtendedRules: false,
-        });
-        if (styles) contents.insertCSS(styles, { cssOrigin: 'user' }).catch(() => {});
-      } catch {}
-    },
-    close() { if (engine) browsing.webRequest.onBeforeRequest(null); },
-  };
 }
 
-module.exports = { createAdblock, hostname };
+module.exports = { isAdvertisingPopup };

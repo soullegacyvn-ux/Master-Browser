@@ -5,8 +5,8 @@ kit="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 root="${DECK_BROWSER_INSTALL_DIR:-$HOME/Applications/DeckBrowser}"
 version="$(<"$kit/VERSION")"
 bundle="$(<"$kit/BUNDLE_SHA256")"
-electron_version=45.6.2
-electron_sha=4beccc1630912fadb849df005f950a19c521d2f4bac5be0627e3c70d665d0203
+electron_version=45.7.0
+electron_sha=12d485d751fd7b301898d7186704f8826e639d9d246be12edc7f3bb0090e768d
 
 if [[ "$(id -u)" -eq 0 || "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   printf '%s\n' 'Run this installer on x86-64 Linux as your normal user.' >&2
@@ -26,6 +26,8 @@ runtime_healthy() {
 
 app_healthy() {
   [[ -s "$1/main.cjs" && -s "$1/index.html" && -s "$1/preload.cjs" && -s "$1/ui.js" && -s "$1/style.css" &&
+     -s "$1/context-menu.html" && -s "$1/context-menu.js" && -s "$1/download-access.cjs" &&
+     -s "$1/filter-lists/easylist.txt" &&
      -f "$1/hevc-playback.cjs" && -s "$1/hevc-playback.cjs" &&
      -f "$1/hevc-preload.cjs" && -s "$1/hevc-preload.cjs" &&
      -s "$1/node_modules/@ghostery/adblocker/package.json" && -s "$1/electron-version" &&

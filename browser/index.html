@@ -30,6 +30,9 @@
         <button id="open-downloads" class="tool-button" data-panel="downloads" aria-pressed="false">
           <span data-text="downloads">Downloads</span><span id="download-count" hidden></span>
         </button>
+        <button id="premium-indicator" class="tool-button" data-panel="premium" aria-pressed="false" hidden>
+          <span class="pro-badge" aria-hidden="true">PRO</span>
+        </button>
         <button class="tool-button" data-panel="settings" data-text="settings" aria-pressed="false">Settings</button>
         <button id="steam-menu" class="tool-button" data-action="steam-menu" data-text="openSteamMenu" hidden>Steam menu</button>
         <button id="return-to-steam" class="tool-button" data-action="return-to-steam" data-text="returnToSteam" hidden>Return to Steam</button>
@@ -55,6 +58,8 @@
     </nav>
     <div id="bookmarks-bar" role="group" data-label="bookmarkBar" aria-label="Bookmarks bar">
       <div id="bookmark-links"></div>
+      <button id="download-speed-upgrade" class="tool-button download-speed-cta" data-panel="premium"
+        data-text="unlockDownloadSpeed" aria-pressed="false" hidden>Unlock Premium to download at full speed</button>
       <button class="tool-button" data-panel="bookmarks" data-text="bookmarks" aria-pressed="false">Bookmarks</button>
     </div>
     <div id="toolbar-status"></div>

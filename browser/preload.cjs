@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const chrome = process.argv.includes('--deck-chrome');
+const contextMenu = process.argv.includes('--deck-context-menu');
 const action = (name, value) => ipcRenderer.send('browser-action', name, value);
 
 const padCallbacks = new Set();
@@ -390,7 +391,13 @@ if (process.isMainFrame) {
   }
 }
 
-if (chrome && process.isMainFrame) {
+if (contextMenu && process.isMainFrame) {
+  contextBridge.exposeInMainWorld('contextMenu', {
+    run: (command) => ipcRenderer.send('page-context-menu-action', command),
+    show: (callback) => ipcRenderer.on('show-context-menu', (_event, config) => callback(config)),
+    onPad: (callback) => { padCallbacks.add(callback); },
+  });
+} else if (chrome && process.isMainFrame) {
   contextBridge.exposeInMainWorld('deck', {
     action,
     showSteamKeyboard: () => showKeyboard(),
@@ -471,7 +478,7 @@ if (process.isMainFrame) {
       const lastButtons = previous;
       const pressed = (index) => lastButtons && buttons[index] && !lastButtons[index];
       const presses = nativeController ? nativePresses.splice(0) : [buttons.map((_button, index) => pressed(index))];
-      const command = !nativeController && [[4, 'back'], [5, 'forward'], [2, 'address'], [3, 'bookmarks'],
+      const command = !contextMenu && !nativeController && [[4, 'back'], [5, 'forward'], [2, 'address'], [3, 'bookmarks'],
         [8, 'tabs'], [9, 'address'], [10, 'toolbar']]
         .find(([index]) => pressed(index));
       previous = buttons;

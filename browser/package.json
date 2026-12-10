@@ -1,6 +1,6 @@
 {
   "name": "deck-browser",
-  "version": "0.2.35",
+  "version": "0.2.39",
   "description": "Master Browser for Steam Gaming Mode",
   "main": "main.cjs",
   "scripts": {
@@ -11,7 +11,7 @@
   "author": "Master Collection by Vincent",
   "license": "MIT",
   "devDependencies": {
-    "electron": "45.6.2"
+    "electron": "45.7.0"
   },
   "engines": {
     "node": ">=22.12.0"

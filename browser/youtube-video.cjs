@@ -88,7 +88,7 @@ function createYouTubeDownloader({ directory, fetch, electron } = {}) {
     return setup;
   }
   return {
-    start(url, directory, onProgress) {
+    start(url, directory, onProgress, rateLimit) {
       const canonical = youtubeVideoURL(url);
       if (!canonical) return null;
       let stopped = false;
@@ -132,6 +132,7 @@ function createYouTubeDownloader({ directory, fetch, electron } = {}) {
         ];
         if (runtime) args.push('--js-runtimes', 'node:' + runtime);
         if (ffmpeg) args.push('--ffmpeg-location', ffmpeg, '--merge-output-format', 'mp4');
+        if (rateLimit) args.push('--limit-rate', String(rateLimit));
         const child = spawn(binary, [...args, '--', canonical], {
           detached: process.platform === 'linux', stdio: ['ignore', 'pipe', 'pipe'],
           env: electron ? { ...process.env, DECK_BROWSER_ELECTRON_RUNTIME: electron } : process.env,

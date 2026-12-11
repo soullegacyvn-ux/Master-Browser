@@ -1,16 +1,44 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const listPath = path.join(__dirname, 'filter-lists', 'easylist.txt');
+const compiledPath = path.join(__dirname, 'filter-lists', 'easylist.bin');
+const isPopupRule = (line) => !line.startsWith('!') && /\$(?:[^\r\n]*,)?popup(?:,|$)/.test(line);
+const pageFilterConfig = { loadExtendedSelectors: false, loadCSPFilters: false };
+const supportedTypes = new Set(['subFrame', 'stylesheet', 'script', 'image', 'font', 'object', 'xhr', 'ping', 'media', 'webSocket']);
+const youtubeDomains = new Set(['www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com',
+  'www.youtube-nocookie.com', 'youtube-nocookie.com']);
 
 let popupRules;
+let pageRules;
+
+function compilePageRules(FiltersEngine) {
+  const lines = fs.readFileSync(listPath, 'utf8').split(/\r?\n/);
+  // This AnkerGames click-ad request can also be made without the blocked loader.
+  lines.push('||luugy.com/5/$third-party,domain=ankergames.net');
+  return FiltersEngine.parse(lines.filter((line) => !isPopupRule(line)).join('\n'), pageFilterConfig);
+}
+
+function getPageRules() {
+  if (pageRules !== undefined) return pageRules;
+  try {
+    const { FiltersEngine, Request } = require('@ghostery/adblocker');
+    const engine = fs.existsSync(compiledPath)
+      ? FiltersEngine.deserialize(fs.readFileSync(compiledPath)) : compilePageRules(FiltersEngine);
+    pageRules = { engine, Request };
+  } catch {
+    pageRules = null;
+  }
+  return pageRules;
+}
 
 function getPopupRules() {
   if (popupRules !== undefined) return popupRules;
   try {
     const { FiltersEngine, Request } = require('@ghostery/adblocker');
-    const lines = fs.readFileSync(path.join(__dirname, 'filter-lists', 'easylist.txt'), 'utf8').split(/\r?\n/);
+    const lines = fs.readFileSync(listPath, 'utf8').split(/\r?\n/);
     const rules = [];
     for (const line of lines) {
-      if (!line || line.startsWith('!') || !/,(?:popup)(?:,|$)|\$popup(?:,|$)/.test(line)) continue;
+      if (!isPopupRule(line)) continue;
       const separator = line.lastIndexOf('$');
       const options = line.slice(separator + 1).split(',');
       // The rule is being evaluated against a top-level popup, independently of site network traffic.
@@ -36,4 +64,42 @@ function isAdvertisingPopup(url, sourceUrl) {
   }
 }
 
-module.exports = { isAdvertisingPopup };
+function isAdvertisingRequest(url, sourceUrl, type) {
+  if (!sourceUrl || !supportedTypes.has(type)) return false;
+  const rules = getPageRules();
+  if (!rules) return false;
+  try {
+    return rules.engine.match(rules.Request.fromRawDetails({ url, sourceUrl, type })).match;
+  } catch {
+    return false;
+  }
+}
+
+function cosmeticStyles(url, features) {
+  const rules = getPageRules();
+  if (!rules) return '';
+  try {
+    const { hostname, domain } = rules.Request.fromRawDetails({ url, type: 'mainFrame' });
+    return rules.engine.getCosmeticsFilters({
+      url, hostname, domain, ...features, getInjectionRules: false, getExtendedRules: false,
+    }).styles;
+  } catch {
+    return '';
+  }
+}
+
+function isYouTubeAdSurface(address) {
+  try {
+    const url = new URL(address);
+    return url.protocol === 'https:' && !url.port && youtubeDomains.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+if (require.main === module && process.argv[2] === '--compile') {
+  const { FiltersEngine } = require('@ghostery/adblocker');
+  fs.writeFileSync(compiledPath, compilePageRules(FiltersEngine).serialize());
+}
+
+module.exports = { isAdvertisingPopup, isAdvertisingRequest, cosmeticStyles, isYouTubeAdSurface };

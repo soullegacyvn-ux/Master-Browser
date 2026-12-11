@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 const chrome = process.argv.includes('--deck-chrome');
 const contextMenu = process.argv.includes('--deck-context-menu');
@@ -10,6 +10,144 @@ let nativeController;
 let keyboardVisible = false;
 let pointerLayout;
 let incomingPointer;
+
+// Serialized into YouTube's page world. This uses only standard web APIs.
+function filterYouTubePlayerAds(enabled) {
+  const filter = Symbol.for('masterBrowser.youtubePlayerAds');
+  const existing = window[filter];
+  if (!enabled) {
+    existing?.();
+    return;
+  }
+  if (existing) return;
+
+  const restore = [];
+  const adFields = ['adPlacements', 'adSlots', 'playerAds'];
+  const api = location.origin + '/youtubei/v1/';
+  let active = true;
+
+  function playerEndpoint(url) {
+    if (!active || !url?.startsWith(api)) return false;
+    const method = url.slice(api.length).split(/[?#]/, 1)[0];
+    return method === 'player' || method === 'next';
+  }
+
+  function filterPlayer(player) {
+    if (player?.playabilityStatus?.status !== 'OK' || (!player.streamingData && !player.videoDetails)) return player;
+    let filtered;
+    for (const field of adFields) {
+      if (!Object.hasOwn(player, field) || !Array.isArray(player[field]) || !player[field].length) continue;
+      filtered ??= { ...player };
+      filtered[field] = [];
+    }
+    return filtered ?? player;
+  }
+
+  function filterResponse(body) {
+    const filtered = filterPlayer(body);
+    const nested = body?.playerResponse;
+    const filteredNested = filterPlayer(nested);
+    return filteredNested === nested ? filtered : { ...filtered, playerResponse: filteredNested };
+  }
+
+  function filterText(text) {
+    if (text.length > 4_194_304 || !adFields.some(field => text.includes('"' + field + '"'))) return text;
+    const offset = text.startsWith(")]}'") ? text.indexOf('\n') + 1 : 0;
+    try {
+      const body = JSON.parse(text.slice(offset));
+      const filtered = filterResponse(body);
+      return body === filtered ? text : text.slice(0, offset) + JSON.stringify(filtered);
+    } catch {
+      return text;
+    }
+  }
+
+  const initial = 'ytInitialPlayerResponse';
+  const original = Object.getOwnPropertyDescriptor(window, initial);
+  if (!original || (original.configurable && original.writable)) {
+    let raw = original?.value;
+    let filtered = filterPlayer(raw);
+    const get = () => filtered;
+    const set = (player) => { raw = player; filtered = active ? filterPlayer(player) : player; };
+    Object.defineProperty(window, initial, {
+      configurable: true, enumerable: original?.enumerable ?? true, get, set,
+    });
+    restore.push(() => {
+      if (Object.getOwnPropertyDescriptor(window, initial)?.get !== get) return;
+      if (original || raw !== undefined) {
+        Object.defineProperty(window, initial, {
+          configurable: true, enumerable: true, writable: true, ...original, value: raw,
+        });
+      } else delete window[initial];
+    });
+  }
+
+  for (const [field, prune] of [['json', filterResponse], ['text', filterText]]) {
+    const prototype = Response.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, field);
+    if (!descriptor?.configurable || typeof descriptor.value !== 'function') continue;
+    const read = function (...args) {
+      const result = Reflect.apply(descriptor.value, this, args);
+      if (!this.ok || !playerEndpoint(this.url)) return result;
+      return result.then(body => active ? prune(body) : body);
+    };
+    Object.defineProperty(prototype, field, { ...descriptor, value: read });
+    restore.push(() => {
+      if (Object.getOwnPropertyDescriptor(prototype, field)?.value === read) {
+        Object.defineProperty(prototype, field, descriptor);
+      }
+    });
+  }
+
+  const xhr = XMLHttpRequest.prototype;
+  const open = Object.getOwnPropertyDescriptor(xhr, 'open');
+  if (open?.configurable && typeof open.value === 'function') {
+    const responses = new WeakMap();
+    const begin = function (...args) {
+      responses.delete(this);
+      return Reflect.apply(open.value, this, args);
+    };
+    Object.defineProperty(xhr, 'open', { ...open, value: begin });
+    restore.push(() => {
+      if (xhr.open === begin) Object.defineProperty(xhr, 'open', open);
+    });
+    for (const field of ['response', 'responseText']) {
+      const descriptor = Object.getOwnPropertyDescriptor(xhr, field);
+      if (!descriptor?.configurable || typeof descriptor.get !== 'function') continue;
+      const get = function () {
+        const value = Reflect.apply(descriptor.get, this, []);
+        if (this.readyState !== 4 || this.status < 200 || this.status >= 300 ||
+            !playerEndpoint(this.responseURL)) return value;
+        let cached = responses.get(this);
+        if (!cached) {
+          cached = {};
+          responses.set(this, cached);
+        }
+        if (!Object.hasOwn(cached, field)) {
+          cached[field] = typeof value === 'string' ? filterText(value) :
+            this.responseType === 'json' ? filterResponse(value) : value;
+        }
+        return cached[field];
+      };
+      Object.defineProperty(xhr, field, { ...descriptor, get });
+      restore.push(() => {
+        if (Object.getOwnPropertyDescriptor(xhr, field)?.get === get) {
+          Object.defineProperty(xhr, field, descriptor);
+        }
+      });
+    }
+  }
+
+  Object.defineProperty(window, filter, {
+    configurable: true,
+    value: () => {
+      active = false;
+      for (const undo of restore) undo();
+      delete window[filter];
+    },
+  });
+}
+
 if (process.isMainFrame) {
   ipcRenderer.on('pointer-layout', (_event, layout) => { pointerLayout = layout; });
   ipcRenderer.on('pointer-entry', (_event, x, y) => { incomingPointer = { x, y }; });
@@ -338,9 +476,138 @@ if (process.isMainFrame) {
     window.addEventListener('click', activateLink);
     window.addEventListener('auxclick', activateLink);
 
-    if (location.protocol === 'https:' &&
+    // Only send bounded DOM features to the local filter engine, in occasional batches.
+    const cosmeticRoots = new Set();
+    const cosmeticIds = new Set();
+    const cosmeticClasses = new Set();
+    const featureLimit = 256;
+    let cosmeticTimer;
+    let cosmeticRequest = 0;
+    let cosmeticLocation;
+    let cosmeticStyle;
+    let appliedCosmeticCSS = '';
+    let cosmeticEnabled = false;
+
+    function flushCosmeticFeatures() {
+      cosmeticTimer = undefined;
+      if (!cosmeticEnabled || document.visibilityState !== 'visible') return;
+      const locationChanged = location.href !== cosmeticLocation;
+      const count = cosmeticIds.size + cosmeticClasses.size;
+      let remaining = 768;
+      for (const root of cosmeticRoots) {
+        if (remaining === 0) break;
+        if (!root.isConnected) continue;
+        const tree = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+        for (let element = root, scanned = 0; element && scanned < 384 && remaining > 0; element = tree.nextNode(), scanned++) {
+          remaining -= 1;
+          if (cosmeticIds.size < featureLimit && element.id && element.id.length <= 64) cosmeticIds.add(element.id);
+          for (const name of element.classList) {
+            if (cosmeticClasses.size >= featureLimit) break;
+            if (name.length <= 64) cosmeticClasses.add(name);
+          }
+          if (cosmeticIds.size >= featureLimit && cosmeticClasses.size >= featureLimit) break;
+        }
+      }
+      cosmeticRoots.clear();
+      if (locationChanged || count !== cosmeticIds.size + cosmeticClasses.size) {
+        cosmeticLocation = location.href;
+        ipcRenderer.send('ad-cosmetic-features', ++cosmeticRequest, [...cosmeticIds], [...cosmeticClasses]);
+      }
+    }
+
+    function scheduleCosmeticFeatures() {
+      if (cosmeticTimer === undefined && document.visibilityState === 'visible') {
+        cosmeticTimer = setTimeout(flushCosmeticFeatures, 120);
+      }
+    }
+
+    const cosmeticObserver = new MutationObserver((changes) => {
+      if (document.visibilityState !== 'visible' ||
+          (cosmeticIds.size >= featureLimit && cosmeticClasses.size >= featureLimit)) return;
+      for (const change of changes) {
+        if (cosmeticRoots.size >= 20) break;
+        if (change.type === 'attributes') cosmeticRoots.add(change.target);
+        else {
+          for (const node of change.addedNodes) {
+            if (node.nodeType === Node.ELEMENT_NODE) cosmeticRoots.add(node);
+            if (cosmeticRoots.size >= 20) break;
+          }
+        }
+      }
+      if (cosmeticRoots.size) scheduleCosmeticFeatures();
+    });
+
+    function reconsiderCosmetics() {
+      if (!cosmeticEnabled || document.visibilityState !== 'visible' || !document.documentElement) return;
+      if (cosmeticLocation !== location.href) {
+        cosmeticIds.clear();
+        cosmeticClasses.clear();
+      }
+      cosmeticObserver.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ['id', 'class'],
+      });
+      cosmeticRoots.add(document.documentElement);
+      scheduleCosmeticFeatures();
+    }
+
+    window.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reconsiderCosmetics();
+      else cosmeticObserver.disconnect();
+    });
+    ipcRenderer.on('ad-cosmetic-access', (_event, enabled) => {
+      if (cosmeticEnabled === enabled && (!enabled || cosmeticLocation === location.href)) return;
+      cosmeticEnabled = enabled === true;
+      if (cosmeticEnabled) reconsiderCosmetics();
+      else {
+        cosmeticObserver.disconnect();
+        clearTimeout(cosmeticTimer);
+        cosmeticTimer = undefined;
+        cosmeticRoots.clear();
+        cosmeticIds.clear();
+        cosmeticClasses.clear();
+        cosmeticLocation = undefined;
+        if (cosmeticStyle !== undefined) webFrame.removeInsertedCSS(cosmeticStyle);
+        cosmeticStyle = undefined;
+        appliedCosmeticCSS = '';
+      }
+    });
+    ipcRenderer.on('ad-cosmetic-css', (_event, id, address, styles) => {
+      if (!cosmeticEnabled || id !== cosmeticRequest || address !== location.href || styles === appliedCosmeticCSS) return;
+      if (cosmeticStyle !== undefined) webFrame.removeInsertedCSS(cosmeticStyle);
+      cosmeticStyle = styles ? webFrame.insertCSS(styles, { cssOrigin: 'user' }) : undefined;
+      appliedCosmeticCSS = styles;
+    });
+
+    if (location.protocol === 'https:' && !location.port &&
         ['www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com',
           'www.youtube-nocookie.com', 'youtube-nocookie.com'].includes(location.hostname)) {
+      let filtering = false;
+      let cosmeticKey;
+      const youtubeAdElements = [
+        'ytd-display-ad-renderer', 'ytd-in-feed-ad-layout-renderer', 'ytd-ad-slot-renderer',
+        'ytd-promoted-sparkles-web-renderer', 'ytd-promoted-video-renderer',
+        'ytm-display-ad-renderer', 'ytm-in-feed-ad-layout-renderer', 'ytm-ad-slot-renderer',
+        'ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-slot',
+        '.ytp-ad-overlay-container', '.ytp-ad-image-overlay',
+      ];
+      function applyYouTubeFilter(enabled) {
+        if (filtering === enabled) return;
+        filtering = enabled;
+        try {
+          contextBridge.executeInMainWorld({ func: filterYouTubePlayerAds, args: [enabled] });
+        } catch {
+          // Keep CSS and the existing Skip control working if the player API changes.
+        }
+        if (enabled) {
+          cosmeticKey = webFrame.insertCSS(youtubeAdElements.join(',') + '{display:none!important}', { cssOrigin: 'user' });
+        } else if (cosmeticKey) {
+          webFrame.removeInsertedCSS(cosmeticKey);
+          cosmeticKey = undefined;
+        }
+      }
+      applyYouTubeFilter(ipcRenderer.sendSync('youtube-ad-filter-access') === true);
+      ipcRenderer.on('youtube-ad-filter', (_event, enabled) => applyYouTubeFilter(enabled === true));
+
       let timer;
       let frame;
       let player;

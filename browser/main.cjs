@@ -11,7 +11,7 @@ const { createInterface } = require('node:readline');
 const { createSteamKeyboard } = require('./steam-keyboard.cjs');
 const { webURL, resolveAddress, searchEngines } = require('./address.cjs');
 const { loadPreferences } = require('./preferences.cjs');
-const { isAdvertisingPopup } = require('./adblock.cjs');
+const { isAdvertisingPopup, isAdvertisingRequest, cosmeticStyles, isYouTubeAdSurface } = require('./adblock.cjs');
 const { createTabSession, historyLimit, normalizeHistory, normalizeScroll } = require('./tab-session.cjs');
 const { enableGamescopeTouch, gamescopeRoot } = require('./gamescope-touch.cjs');
 const { createGamescopeLaunch } = require('./gamescope-launch.cjs');
@@ -142,6 +142,9 @@ function createWindow() {
   let premiumAccess = readPremiumAccess();
   const tabSession = createTabSession(app.getPath('userData'));
   const tabs = [];
+  const pageTabs = new Map();
+  const adSessions = new Set([browsing]);
+  let adsUpdateTimer;
   let active;
   const hevc = createHevcPlayback(ipcMain, (page) => active?.view.webContents === page && active.view.getVisible());
   hevc.install(browsing);
@@ -157,6 +160,48 @@ function createWindow() {
   let clearingSite = false;
   let keyboardDownloadPending = false;
   let purchasePending = false;
+
+  function configureAdRequests(browser) {
+    if (premiumAccess) {
+      browser.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (request, respond) => {
+        const tab = pageTabs.get(request.webContentsId);
+        let cancel = false;
+        if (premiumAccess && tab && !tab.driveOpener && request.resourceType !== 'mainFrame') {
+          try {
+            const source = webURL(request.initiatorOrigin) || webURL(request.frame?.url) ||
+              webURL(tab.view.webContents.getURL());
+            cancel = isAdvertisingRequest(request.url, source, request.resourceType);
+          } catch {
+            // The source frame can disappear while Chromium is sending the event.
+          }
+        }
+        respond({ cancel });
+        if (cancel) {
+          tab.blockedRequests += 1;
+          if (tab === active && panel === 'settings' && !adsUpdateTimer) {
+            adsUpdateTimer = setTimeout(() => {
+              adsUpdateTimer = undefined;
+              update();
+            }, 180);
+          }
+        }
+      });
+    } else browser.webRequest.onBeforeRequest(null);
+  }
+
+  function refreshPremiumAccess() {
+    const access = readPremiumAccess();
+    if (access === premiumAccess) return;
+    const changedFiltering = !!access !== !!premiumAccess;
+    premiumAccess = access;
+    if (changedFiltering) {
+      for (const browser of adSessions) configureAdRequests(browser);
+    }
+    for (const tab of tabs) syncPageControls(tab);
+    update();
+  }
+
+  if (premiumAccess) configureAdRequests(browsing);
   const downloadFolder = app.getPath('downloads');
   const youtube = createYouTubeDownloader({
     directory: path.join(app.getPath('userData'), 'tools'), fetch, electron: process.execPath,
@@ -192,6 +237,8 @@ function createWindow() {
     const browser = session.fromPartition('deck-browser-private-' + randomUUID(), { cache: false });
     configurePagePermissions(browser);
     hevc.install(browser);
+    adSessions.add(browser);
+    if (premiumAccess) configureAdRequests(browser);
     return {
       browser,
       downloads: createDownloads(browser, {
@@ -257,14 +304,7 @@ function createWindow() {
 
   const stopKeyboardWatch = steamKeyboard?.watchVisibility(refreshKeyboard);
   const preferencesTimer = setInterval(() => {
-    const access = readPremiumAccess();
-    if (access !== premiumAccess) {
-      premiumAccess = access;
-      if (active) {
-        syncPageControls(active);
-        update();
-      }
-    }
+    refreshPremiumAccess();
     if (preferences.refreshSettings()) applyPreferences();
   }, 500);
   let controller;
@@ -383,6 +423,7 @@ function createWindow() {
       showKeyboardDownload: !active.privacy && (canInstallKeyboardInDecky() || !savedKeyboard) && canOfferKeyboard(),
       installKeyboardInDecky: canInstallKeyboardInDecky(),
       blockedPopups: active.blockedPopups,
+      blockedRequests: active.blockedRequests,
       videoButton: preferences.read().videoButton,
       toolbarPosition: preferences.read().toolbarPosition,
       theme: preferences.read().theme,
@@ -696,6 +737,8 @@ function createWindow() {
     if (page && !page.isDestroyed()) page.close();
     if (tab.privacy && !tabs.some((entry) => entry.privacy === tab.privacy)) {
       tab.privacy.downloads.close();
+      adSessions.delete(tab.privacy.browser);
+      tab.privacy.browser.webRequest.onBeforeRequest(null);
       void tab.privacy.browser.clearData().catch(() => {});
     }
     saveTabsSoon();
@@ -748,7 +791,10 @@ function createWindow() {
     const url = page.getURL();
     const visible = tab === active && tab.view.getVisible();
     const settings = preferences.read();
-    page.send('youtube-ad-skip', visible && !!premiumAccess);
+    const adsEnabled = !!premiumAccess && !tab.driveOpener;
+    page.send('ad-cosmetic-access', adsEnabled);
+    page.send('youtube-ad-filter', adsEnabled);
+    page.send('youtube-ad-skip', visible && adsEnabled);
     page.send('video-button-settings', {
       enabled: visible && settings.videoButton,
       youtube: youtubeVideoURL(url),
@@ -917,7 +963,7 @@ function createWindow() {
             !/^[a-f0-9]{32}$/.test(url.searchParams.get('id') || '')) throw new Error('Invalid checkout URL');
         createTab(url.href, true, false, null, null);
       } else {
-        premiumAccess = readPremiumAccess();
+        refreshPremiumAccess();
         if (premiumAccess && panel === 'premium') openDownloads();
       }
     } catch {
@@ -1425,12 +1471,16 @@ function createWindow() {
     });
     const tab = {
       id: ++nextId, view, privacy, showPage: !!(drive || popup || restored?.showPage), failure: '', blockedPopups: 0,
+      blockedRequests: 0,
       driveOpener: drive?.opener,
       popupOpener: popup?.opener,
       pendingURL: restored?.url, rememberedURL: restored?.url, rememberedTitle: restored?.title,
       restoredNavigation: restored?.navigation, restoreScroll: restored?.scroll, scroll: restored?.scroll,
     };
     const page = view.webContents;
+    const contentsId = page.id;
+    pageTabs.set(contentsId, tab);
+    page.once('destroyed', () => pageTabs.delete(contentsId));
     if (!drive) hevc.track(page);
     tabs.push(tab);
     view.setVisible(false);
@@ -1579,7 +1629,10 @@ function createWindow() {
       update();
     });
     page.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-      if (isMainFrame && !isSameDocument) tab.lastActivation = 0;
+      if (isMainFrame && !isSameDocument) {
+        tab.lastActivation = 0;
+        tab.blockedRequests = 0;
+      }
       if (typingPreviewRequest?.contents === page) finishTypingPreview(null);
     });
     page.on('did-navigate', (_event, url, status) => {
@@ -1675,6 +1728,22 @@ function createWindow() {
     if (tab === active) update();
   }
 
+  function onCosmeticFeatures(event, requestId, ids, classes) {
+    const tab = pageTabs.get(event.sender.id);
+    const address = webURL(event.senderFrame.url);
+    if (!premiumAccess || !tab || tab.driveOpener || !address || !Number.isSafeInteger(requestId)) return;
+    const validFeatures = (values) => Array.isArray(values) && values.length <= 256 &&
+      values.every((value) => typeof value === 'string' && value.length <= 64);
+    if (!validFeatures(ids) || !validFeatures(classes)) return;
+    const styles = cosmeticStyles(address, { ids, classes });
+    event.senderFrame.send('ad-cosmetic-css', requestId, address, styles);
+  }
+
+  function onYouTubeAdAccess(event) {
+    const tab = pageTabs.get(event.sender.id);
+    event.returnValue = !!tab && !tab.driveOpener && isYouTubeAdSurface(event.senderFrame.url) && hasPremium();
+  }
+
   function onUserLink(event, address, intent) {
     if (event.sender !== active?.view.webContents || !active.view.getVisible()) return;
     const url = typeof address === 'string' ? webURL(address) : null;
@@ -1749,8 +1818,11 @@ function createWindow() {
     'chrome-layout': onChromeLayout,
     'pointer-handoff': handOffPointer,
     'page-context-menu-action': onPageMenuAction,
+    'ad-cosmetic-features': onCosmeticFeatures,
+    'youtube-ad-filter-access': onYouTubeAdAccess,
   }).map(([channel, listener]) => [channel, (event, ...args) => {
     if (event.senderFrame && event.senderFrame === event.sender.mainFrame) listener(event, ...args);
+    else if (channel === 'youtube-ad-filter-access') event.returnValue = false;
   }]);
   ipcListeners.push(['text-field-focus', onTextFocus], ['typing-preview-result', onTypingPreview]);
   for (const [channel, listener] of ipcListeners) ipcMain.on(channel, listener);
@@ -1800,6 +1872,8 @@ function createWindow() {
     powerMonitor.removeListener('resume', onResume);
     controller?.kill();
     clearTimeout(saveTabsTimer);
+    clearTimeout(adsUpdateTimer);
+    for (const browser of adSessions) browser.webRequest.onBeforeRequest(null);
     downloads.close();
     releaseMenuView();
     hevc.dispose?.();

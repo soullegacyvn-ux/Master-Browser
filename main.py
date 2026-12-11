@@ -178,6 +178,8 @@ def browser_install_healthy(root, version, fingerprint=None):
             app_files += ("hevc-playback.cjs", "hevc-preload.cjs")
         if installed_version >= (0, 2, 36):
             app_files += ("context-menu.html", "context-menu.js", "download-access.cjs", "filter-lists/easylist.txt")
+        if installed_version >= (0, 2, 42):
+            app_files += ("adblock.cjs", "filter-lists/easylist.bin")
         if not all((app / name).is_file() and (app / name).stat().st_size > 0 for name in app_files):
             return False
         if not all(os.access(root / launcher, os.X_OK) for launcher in ("deck-browser", "launch-gaming.sh")):

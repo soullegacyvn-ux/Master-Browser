@@ -15,6 +15,7 @@ install -m 0755 "$source_dir/youtube-node.sh" "$stage/app/"
 cp "$source_dir/packaging/"{install.sh,INSTALL.txt} "$stage/"
 node -p 'require(process.argv[1]).version' "$stage/app/package.json" > "$stage/VERSION"
 npm ci --prefix "$stage/app" --omit=dev --ignore-scripts --no-audit --no-fund
+node "$stage/app/adblock.cjs" --compile
 mv "$stage/app/node_modules" "$stage/app/runtime-dependencies"
 (
   cd "$stage"

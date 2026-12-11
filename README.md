@@ -18,7 +18,7 @@ Linux controller auto-detection uses Python 3 and the SDL2 runtime (`libSDL2-2.0
 
 ## Shields and restoring tabs
 
-Master Keyboard Premium unlocks pop-up ad blocking in Master Browser. The browser uses the bundled EasyList pop-up rules and checks whether the active page opened a window after a user action. **Settings → Privacy** shows the protection status and blocked pop-up count.
+Master Keyboard Premium enables ad blocking in normal and private tabs. EasyList blocks matching ad requests and pop-ups and hides matching banner elements. **Settings → Privacy** shows the protection status and counts matched requests and pop-ups for the current page. YouTube-specific filtering covers recognized ad requests, ad slots, and player ad metadata. Ads delivered in the same media stream may still appear.
 
 Open regular tabs and the selected regular tab are saved locally and restored at startup. Chromium keeps persistent cookies and site storage in the local profile. Use **Settings → Privacy → Clear website data** to clear the current website's storage and cookies. Cookies can share a registrable domain, so the confirmation explains the potential sign-out scope.
 
@@ -101,6 +101,8 @@ pnpm run build
 ```
 
 The installable ZIP must contain a top-level `Master Browser/` directory with `plugin.json`, `package.json`, `main.py`, `dist/index.js`, and the generated `assets/browser-kit` directory.
+
+To compare the installable ZIP with the release tag, match `assets/browser-kit/app/` to `browser/` and `assets/browser-kit/install.sh` to `browser/packaging/install.sh`. Rollup builds `dist/` from `src/`. The browser kit builds `filter-lists/easylist.bin` from the bundled EasyList and installs the production dependencies pinned in `browser/package-lock.json` under `runtime-dependencies/`. Decky's builder strips `node_modules` from its output, so the installer restores that directory name at installation.
 
 ## Third-party blocking components
 

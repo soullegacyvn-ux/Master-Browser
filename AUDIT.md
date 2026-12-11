@@ -1,6 +1,6 @@
 # Release audit
 
-Master Browser 0.2.41 with Decky plugin 0.1.26.
+Master Browser 0.2.42 with Decky plugin 0.1.27.
 
 - Website renderers use Electron's sandbox and context isolation with Node integration disabled. The packaged toolbar owns the browser actions bridge. Website permissions are denied by default, with fullscreen available only to the visible active tab.
 - The Decky backend runs as the desktop user. The browser installer checks the official Electron 45.7.0 ZIP against its upstream SHA-256 and checks that the menu, download access verifier and popup rules are present. The Browser shortcut stays tied to the active Steam account.
@@ -8,13 +8,17 @@ Master Browser 0.2.41 with Decky plugin 0.1.26.
 - Locally verified parallel and authenticated single-connection transfers resumed after deliberately interrupted responses and produced byte-for-byte matches. Range requests require a stable validator and the expected response range. Pause, cancel, server backoff and manual resume were exercised.
 - Compatible HEVC playback uses host FFmpeg in a Bubblewrap sandbox with networking disabled. Playback is limited to unencrypted, same-origin direct media. The preload restores the site's original player attributes when its media policy prevents compatible playback. HEVC Main and Main10 passed on the Bazzite test machine. Host media tools are needed to offer this option.
 - Tab crash recovery, history and scroll restoration were covered by isolated Electron tests. Premium pop-up blocking respects recent user actions, matches the bundled EasyList pop-up rules and checks redirects in newly opened tabs. Download paths and browser profiles are separate from the installation directory.
+- The Premium filter passed normal and private browsing tests for ad requests and banners, including dynamically inserted elements, named exceptions and revocation without restarting. Genuine user-opened windows, login-like navigation and local download attachments passed. A fresh AnkerGames page loaded while its advertising script was blocked by the packaged filter.
+- A sandboxed YouTube fixture passed filtering of ad-only requests, page elements and recognized player metadata. It kept media details and protected playback states intact. The fixture does not cover ads combined with the video stream upstream.
 - An isolated Electron Gaming Mode run checked LB and RB with two tabs open, A and RS clicks, and the context menu with both B and a mouse. The page stays visible, websites can supply their own context menu, and the fallback menu stays within the viewport. The menu renderer is created on demand and released after 45 seconds of inactivity.
 - The controller test moved the virtual pointer between the page and the toolbar with both toolbar positions. A tab context menu opened under the pointer via B, and its duplicate command opened a new tab. Selected tab icons and focus outlines were checked in both themes.
 - The Steam and Decky icon retains transparent outlines under white selection styling. The compact browser layout was checked at 640×480 and 1280×800, in both themes and at both toolbar edges. The page view follows the measured toolbar height when the bookmarks strip appears or disappears.
 - Vertical D-pad navigation follows the visible layout when the toolbar is docked at either edge.
+- Address entry selects the full URL on first mouse, touch, or D-pad focus. A second tap places the caret, controller A requests the Steam keyboard, and Enter and Go submit the replacement address. These paths passed in an isolated Electron test.
 - A local 12 MiB test measured about six seconds at Standard speed, with manual pause and resume, and about 0.3 seconds in Premium across four connections. Premium fell back to one connection when a server rejected range requests and recovered a deliberately interrupted segment. Every resulting file matched the fixture checksum. These values describe a local fixture. Public servers and Wi-Fi were outside the throughput test.
 - Test purchases and trials used disposable signed fixtures. Invalid signatures, different device IDs and expired trials kept Standard speed. The PRO indicator follows verified access and links to the Premium panel. The shared store bridge was exercised with simulated activation and a substituted checkout destination.
 - Deleting a completed download required confirmation and a recorded file identity. The tests kept both a replacement file at the same path and a same-size file associated with legacy history. Legacy entries retain history removal and Show in folder.
 - Testing used Bazzite Gaming Mode on a GPD handheld and isolated Linux fixtures. SteamOS Stable, Beta and Preview hardware coverage remains pending.
+- The Decky and standalone bundles contain the same Browser runtime tested in the preview. The release audit compared first-party files byte-for-byte using the packaging paths documented in the README. It also checked the compiled EasyList and production npm dependencies against a fresh build.
 
 Master Collection by Vincent.

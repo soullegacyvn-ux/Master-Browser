@@ -68,10 +68,10 @@ const translations = {
     'drive-no-file': 'Google Drive returned no file. Check the link or sharing permissions.',
     'drive-try-again': 'Use the Download button on this page to try again.',
     videos: 'Videos on this page',
-    adblockOn: 'Advertising pop-ups are blocked.',
-    adblockLocked: 'Pop-up ad blocking is included in Premium.',
+    adblockOn: 'Ad blocking is on.',
+    adblockLocked: 'Ad blocking is included in Premium.',
     premium: 'Premium', premiumActive: 'Premium active', premiumTrial: 'Premium trial active',
-    premiumDetails: 'Master Keyboard Premium unlocks full download speed, multiple connections when supported, and pop-up ad blocking.',
+    premiumDetails: 'Master Keyboard Premium unlocks full download speed, multiple connections when supported, and ad blocking.',
     standardDownloads: 'Standard speed. Direct transfers are limited to 2 MiB/s. Website-managed downloads use Chromium’s normal connection.',
     fasterDownloads: 'Get faster downloads',
     unlockDownloadSpeed: 'Unlock Premium to download at full speed',
@@ -87,6 +87,7 @@ const translations = {
     'premium-invalid-key': 'Enter the license key from your Master Keyboard receipt.',
     'premium-activate-error': 'Could not activate this key. Check it or recover the purchase by receipt email.',
     on: 'On', off: 'Off', popupCount: 'Pop-ups blocked on this page: {count}',
+    adRequestCount: 'Ad requests blocked on this page: {count}',
     pasteDownload: 'Paste & download',
     documentsFolder: 'Documents', desktopFolder: 'Desktop', folderPath: 'Folder path', goToFolder: 'Go',
     systemFolder: 'System picker',
@@ -152,10 +153,10 @@ const translations = {
     'drive-no-file': 'Google Drive chưa gửi tệp. Hãy kiểm tra đường dẫn hoặc quyền chia sẻ.',
     'drive-try-again': 'Bấm nút Tải xuống trên trang này để thử lại.',
     videos: 'Video trên trang',
-    adblockOn: 'Cửa sổ bật lên quảng cáo đang được chặn.',
-    adblockLocked: 'Chặn pop-up quảng cáo là tính năng Premium.',
+    adblockOn: 'Đang chặn quảng cáo.',
+    adblockLocked: 'Chặn quảng cáo là tính năng Premium.',
     premium: 'Premium', premiumActive: 'Đã mở khóa Premium', premiumTrial: 'Đang dùng thử Premium',
-    premiumDetails: 'Master Keyboard Premium mở tốc độ tải tối đa, tải nhiều kết nối khi máy chủ hỗ trợ và chặn pop-up quảng cáo.',
+    premiumDetails: 'Master Keyboard Premium mở tốc độ tải tối đa, tải nhiều kết nối khi máy chủ hỗ trợ và chặn quảng cáo.',
     standardDownloads: 'Tốc độ chuẩn. Tải trực tiếp tối đa 2 MiB/s. Tệp do trang web quản lý dùng kết nối thông thường của Chromium.',
     fasterDownloads: 'Tải nhanh hơn',
     unlockDownloadSpeed: 'Mở Premium để tải ở tốc độ tối đa',
@@ -171,6 +172,7 @@ const translations = {
     'premium-invalid-key': 'Nhập mã bản quyền trên biên nhận Master Keyboard.',
     'premium-activate-error': 'Không kích hoạt được mã. Hãy kiểm tra lại hoặc khôi phục bằng email trên biên nhận.',
     on: 'Bật', off: 'Tắt', popupCount: 'Số pop-up đã chặn trên trang: {count}',
+    adRequestCount: 'Số yêu cầu tải quảng cáo đã chặn trên trang: {count}',
     pasteDownload: 'Dán và tải',
     documentsFolder: 'Tài liệu', desktopFolder: 'Màn hình nền', folderPath: 'Đường dẫn thư mục', goToFolder: 'Đi',
     systemFolder: 'Chọn bằng hệ thống',
@@ -291,6 +293,19 @@ address.form.addEventListener('submit', (event) => {
   window.deck.action('open', address.value);
 });
 
+let selectAddressOnClick = false;
+address.addEventListener('focus', () => address.select());
+address.addEventListener('pointerdown', (event) => {
+  selectAddressOnClick = event.isTrusted && event.isPrimary && event.button === 0 && document.activeElement !== address;
+});
+address.addEventListener('click', () => {
+  // Chromium can place the caret after focus during the first pointer activation.
+  if (selectAddressOnClick && address.selectionStart === address.selectionEnd) address.select();
+  selectAddressOnClick = false;
+});
+address.addEventListener('blur', () => { selectAddressOnClick = false; });
+address.addEventListener('pointercancel', () => { selectAddressOnClick = false; });
+
 document.querySelectorAll('button[data-action], button[data-panel]').forEach((button) => {
   button.addEventListener('click', () => {
     if (button.dataset.panel) window.deck.action('panel', button.dataset.panel);
@@ -382,8 +397,7 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
   if (cancel) {
     window.deck.action('page');
   } else if (accept && focused === address) {
-    if (address.value.trim()) address.form.requestSubmit();
-    else window.deck.action('address', true);
+    window.deck.showSteamKeyboard();
   } else if (accept && ['download-url', 'folder-path', 'premium-license'].includes(focused.id)) {
     window.deck.showSteamKeyboard();
   } else if (accept && controls.includes(focused)) {
@@ -460,7 +474,7 @@ function renderPanel() {
   const marked = state.bookmarks.some((item) => item.url === state.url);
   const content = {
     tabs: [state.tabs, state.activeId], bookmarks: [state.bookmarks, state.url, state.private],
-    settings: [state.engine, state.premium, state.blockedPopups, state.videoButton,
+    settings: [state.engine, state.premium, state.blockedPopups, state.blockedRequests, state.videoButton,
       state.fullscreen, state.toolbarPosition, state.theme, state.private, state.url, state.canClearSite,
       state.clearingSite, state.steamMenu, clearSiteOrigin],
     downloads: [state.downloads, state.downloadFolder, state.premium, state.standardDownloadActive, deleteDownloadId],
@@ -918,6 +932,7 @@ function renderPanel() {
     setting(privacy, state.premium ? copy.adblockOn : copy.adblockLocked,
       [button(copy.premium, 'settings-premium', () => window.deck.action('panel', 'premium'))]);
     if (state.premium && state.blockedPopups) privacy.append(hint(copy.popupCount.replace('{count}', state.blockedPopups)));
+    if (state.premium && state.blockedRequests) privacy.append(hint(copy.adRequestCount.replace('{count}', state.blockedRequests)));
     setting(privacy, copy.privateSession, [
       button(state.private ? copy.newRegularTab : copy.newPrivateTab, 'private-mode',
         () => window.deck.action(state.private ? 'new-regular-tab' : 'new-private-tab')),

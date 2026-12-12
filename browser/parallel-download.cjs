@@ -42,7 +42,9 @@ function unavailableStatus(status) {
   return [400, 401, 403, 404, 405, 410].includes(status);
 }
 
-function createParallelDownload(session, { url, size, validator, file, offsets, onMode, onProgress, onRetry, onCheckpoint }) {
+function createParallelDownload(session, {
+  url, size, validator, file, offsets, onMode, onProgress, onRetry, onCheckpoint, onSegmentsReady,
+}) {
   const parts = ranges(size).map((part, index) => ({ ...part, offset: offsets?.[index] ?? part.start }));
   let initialized = !!offsets;
   let verified = false;
@@ -80,9 +82,11 @@ function createParallelDownload(session, { url, size, validator, file, offsets, 
       },
     });
     const encoding = response.headers.get('content-encoding');
+    const length = response.headers.get('content-length');
     if (response.status !== 206 || !response.body ||
         response.headers.get('content-range') !== 'bytes ' + start + '-' + end + '/' + size ||
         response.headers.get(validator.header) !== validator.value ||
+        (length != null && length !== String(end - start + 1)) ||
         (encoding && encoding.toLowerCase() !== 'identity')) {
       await response.body?.cancel().catch(() => {});
       if ([200, 206, 412, 416].includes(response.status)) throw new ChangedDownload('File changed');
@@ -140,6 +144,11 @@ function createParallelDownload(session, { url, size, validator, file, offsets, 
     try {
       const body = await network(() => range(part.offset, part.end, combined));
       reader = body.getReader();
+      signal.throwIfAborted();
+      if (onSegmentsReady && !part.accepted) {
+        part.accepted = true;
+        if (parts.every((segment) => segment.accepted)) onSegmentsReady();
+      }
       while (true) {
         const { done, value } = await network(() => reader.read());
         if (done) break;

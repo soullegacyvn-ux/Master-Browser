@@ -42,12 +42,7 @@ function openBrowserReleases() {
 
 async function installMasterKeyboard() {
   try {
-    const result = await requestCompanionInstall({
-      name: 'Master Keyboard',
-      version: '1.2.22',
-      artifact: 'https://github.com/soullegacyvn-ux/Master-Keyboard/releases/download/v1.2.22/Master-Keyboard-1.2.22.zip',
-      checksum: '0735f91154929ea615f4ab48416f597d202e7dd8415b1ed7e585efcc87c611e0',
-    });
+    const result = await requestCompanionInstall();
     if (result === 'already-installed') toaster.toast({ title: NAME, body: 'Master Keyboard is already installed.' });
   } catch (error) {
     console.debug('[Master Browser] Companion install:', error);
@@ -404,7 +399,7 @@ function bridgeKeyboard() {
       }
       if ('installKeyboard' in request) {
         dismissSteamKeyboard(main);
-        await installMasterKeyboard();
+        void installMasterKeyboard();
         return;
       }
       if ('menu' in request) {

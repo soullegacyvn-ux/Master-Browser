@@ -209,6 +209,7 @@ function createWindow() {
   const downloads = createDownloads(browsing, {
     directory: app.getPath('userData'), defaultFolder: downloadFolder, update, youtube, onStart: onDownloadStart,
     fullSpeed: hasPremium,
+    progressVisible: () => panel === 'downloads' && !active?.privacy,
   });
   const downloadsFor = (tab = active) => tab?.privacy?.downloads || downloads;
   function finishDriveTab(tab) {
@@ -244,6 +245,7 @@ function createWindow() {
       downloads: createDownloads(browser, {
         defaultFolder: downloads.folder(), update, youtube, onStart: onDownloadStart,
         fullSpeed: hasPremium,
+        progressVisible: () => panel === 'downloads' && active?.privacy?.browser === browser,
       }),
     };
   }
@@ -638,7 +640,7 @@ function createWindow() {
           else page.reload();
           break;
         case 'tab-copy-link': clipboard.writeText(url); break;
-        case 'tab-close': closeTab(tab); break;
+        case 'tab-close': requestCloseTab(tab); break;
       }
       return;
     }
@@ -716,12 +718,31 @@ function createWindow() {
     tab.navigation = normalizeHistory({ index: index - start, entries }, url);
   }
 
+  let pendingPrivateClose;
+  function requestCloseTab(tab) {
+    if (!tab || !tabs.includes(tab)) return;
+    if (tab.privacy && !tabs.some((other) => other !== tab && other.privacy === tab.privacy) &&
+        tab.privacy.downloads.list().some((entry) => !entry.terminal && entry.state !== 'saving')) {
+      pendingPrivateClose = tab.id;
+      resetText();
+      panel = 'private-close';
+      showActive();
+      chrome.send('focus-panel');
+      return;
+    }
+    closeTab(tab);
+  }
+
   function closeTab(tab) {
     const index = tabs.indexOf(tab);
     if (index < 0) return;
     if (tab.driveDownload) {
       clearTimeout(tab.driveTimer);
       downloadsFor(tab).updateDrive(tab.view.webContents, 'cancelled');
+    }
+    if (pendingPrivateClose === tab.id) {
+      pendingPrivateClose = undefined;
+      if (panel === 'private-close') panel = null;
     }
     const wasActive = tab === active;
     if (wasActive) resetText();
@@ -1216,7 +1237,14 @@ function createWindow() {
         chrome.send('focus-chrome-control', steamShortcut ? 'steam-menu' : deckyLaunch?.wasOpened() ? 'return-to-steam' : 'new-tab');
         break;
       case 'switch-tab': activate(tabs.find((tab) => tab.id === value)); break;
-      case 'close-tab': closeTab(value === undefined ? active : tabs.find((tab) => tab.id === value)); break;
+      case 'close-tab': requestCloseTab(value === undefined ? active : tabs.find((tab) => tab.id === value)); break;
+      case 'confirm-private-close': {
+        if (panel !== 'private-close') break;
+        const target = tabs.find((tab) => tab.id === pendingPrivateClose);
+        dismissPanel();
+        if (target?.privacy) closeTab(target);
+        break;
+      }
       case 'bookmark': toggleBookmark(); break;
       case 'remove-bookmark': {
         const state = preferences.read();
@@ -1728,14 +1756,16 @@ function createWindow() {
     if (tab === active) update();
   }
 
-  function onCosmeticFeatures(event, requestId, ids, classes) {
+  function onCosmeticFeatures(event, requestId, ids, classes, initial = true) {
     const tab = pageTabs.get(event.sender.id);
     const address = webURL(event.senderFrame.url);
     if (!premiumAccess || !tab || tab.driveOpener || !address || !Number.isSafeInteger(requestId)) return;
     const validFeatures = (values) => Array.isArray(values) && values.length <= 256 &&
       values.every((value) => typeof value === 'string' && value.length <= 64);
     if (!validFeatures(ids) || !validFeatures(classes)) return;
-    const styles = cosmeticStyles(address, { ids, classes });
+    const styles = cosmeticStyles(address, {
+      ids, classes, getBaseRules: initial === true, getRulesFromHostname: initial === true,
+    });
     event.senderFrame.send('ad-cosmetic-css', requestId, address, styles);
   }
 

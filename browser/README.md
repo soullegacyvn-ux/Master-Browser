@@ -21,7 +21,7 @@ Master Keyboard Premium unlocks pop-up ad blocking in Master Browser. The browse
 
 Open regular tabs and the selected regular tab are saved locally and restored at startup. Chromium keeps persistent cookies and site storage in the local profile. Use **Settings → Privacy → Clear website data** to clear the current website's storage and cookies. Cookies can share a registrable domain, so the confirmation explains the potential sign-out scope.
 
-Open a **New private tab** from Privacy or with `Ctrl+Shift+N`. Private tabs use an isolated in-memory browsing profile and are omitted from session restore. Their downloads list is temporary. Files you download remain in the selected folder.
+Open a **New private tab** from Privacy or with `Ctrl+Shift+N`. Private tabs use an isolated in-memory browsing profile and are omitted from session restore. Their downloads list is temporary. When you close the last private tab with unfinished downloads, you can keep the tab open or cancel those transfers. Completed files stay in the selected folder.
 
 ## Toolbar placement
 
@@ -53,7 +53,7 @@ On a supported Drive file page, select **Download file** in the browser toolbar 
 
 Master Browser also clicks the YouTube player’s existing **Skip** button when it is visible and enabled.
 
-Select **Choose folder** to set the destination. In Gaming Mode, use the location field, folder list or shortcuts, then select **Use this folder**. **System picker** opens the platform folder dialog, which is also the default in Desktop Mode. The destination and recent download history are saved on the device. For eligible HTTP(S) files of at least 2 MiB, Master Browser checks byte-range support and downloads up to four segments at once. Verified segments in regular tabs are checkpointed, and **Resume** continues them after reopening the browser if the file is still the same on the server. Other transfers use Chromium and may require a retry.
+Select **Choose folder** to set the destination. In Gaming Mode, use the location field, folder list or shortcuts, then select **Use this folder**. **System picker** opens the platform folder dialog, which is also the default in Desktop Mode. The destination and recent download history are saved on the device. For eligible HTTP(S) files of at least 2 MiB, Master Browser checks byte-range support and downloads up to four segments at once. Verified segments in regular tabs are checkpointed, and **Resume** continues them after reopening the browser if the file is still the same on the server. Direct single-connection downloads with a valid server identifier renew their retry budget after each MiB of progress. Website-managed transfers use Chromium and may require a retry.
 
 ## Steam and Decky
 
@@ -68,7 +68,7 @@ Select **Steam menu** on the browser toolbar to choose a running game while the 
 
 In Gaming Mode, selecting a text field opens the Steam keyboard through the Decky plugin. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
 
-In Gaming Mode, choose **Install Master Keyboard** on the new tab page or in Master Browser's Decky panel to open Decky's installer. On the desktop, **Download Master Keyboard** saves the stable release ZIP through Downloads.
+In Gaming Mode, choose **Install Master Keyboard** on the new tab page or in Master Browser's Decky panel to open Decky's installer. The install button reads the stable release and SHA-256 from the Master Keyboard update catalog and checks the GitHub download path before opening Decky’s installer. On the desktop, **Download Master Keyboard** saves the stable release ZIP through Downloads.
 
 The Linux x86-64 installer archive also includes a standalone browser installer. See `INSTALL.txt` in the archive. Update the Decky plugin through the same channel you used to install it. Quit and reopen the browser to use the installed version.
 

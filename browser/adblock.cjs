@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const listPath = path.join(__dirname, 'filter-lists', 'easylist.txt');
 const compiledPath = path.join(__dirname, 'filter-lists', 'easylist.bin');
+const popupPath = path.join(__dirname, 'filter-lists', 'easylist-popup.bin');
 const isPopupRule = (line) => !line.startsWith('!') && /\$(?:[^\r\n]*,)?popup(?:,|$)/.test(line);
 const pageFilterConfig = { loadExtendedSelectors: false, loadCSPFilters: false };
 const supportedTypes = new Set(['subFrame', 'stylesheet', 'script', 'image', 'font', 'object', 'xhr', 'ping', 'media', 'webSocket']);
@@ -18,13 +19,32 @@ function compilePageRules(FiltersEngine) {
   return FiltersEngine.parse(lines.filter((line) => !isPopupRule(line)).join('\n'), pageFilterConfig);
 }
 
+function compilePopupRules(FiltersEngine) {
+  const lines = fs.readFileSync(listPath, 'utf8').split(/\r?\n/);
+  const rules = [];
+  for (const line of lines) {
+    if (!isPopupRule(line)) continue;
+    const separator = line.lastIndexOf('$');
+    const options = line.slice(separator + 1).split(',');
+    // The rule is being evaluated against a top-level popup, independently of site network traffic.
+    const kept = options.filter((option) => option !== 'popup' && option !== 'subdocument' && option !== 'document');
+    rules.push(line.slice(0, separator) + (kept.length ? '$' + kept.join(',') : ''));
+  }
+  return FiltersEngine.parse(rules.join('\n'), { loadExtendedSelectors: false });
+}
+
+function loadFilterEngine(FiltersEngine, file, compile) {
+  if (fs.existsSync(file)) {
+    try { return FiltersEngine.deserialize(fs.readFileSync(file)); } catch {}
+  }
+  return compile(FiltersEngine);
+}
+
 function getPageRules() {
   if (pageRules !== undefined) return pageRules;
   try {
     const { FiltersEngine, Request } = require('@ghostery/adblocker');
-    const engine = fs.existsSync(compiledPath)
-      ? FiltersEngine.deserialize(fs.readFileSync(compiledPath)) : compilePageRules(FiltersEngine);
-    pageRules = { engine, Request };
+    pageRules = { engine: loadFilterEngine(FiltersEngine, compiledPath, compilePageRules), Request };
   } catch {
     pageRules = null;
   }
@@ -35,17 +55,7 @@ function getPopupRules() {
   if (popupRules !== undefined) return popupRules;
   try {
     const { FiltersEngine, Request } = require('@ghostery/adblocker');
-    const lines = fs.readFileSync(listPath, 'utf8').split(/\r?\n/);
-    const rules = [];
-    for (const line of lines) {
-      if (!isPopupRule(line)) continue;
-      const separator = line.lastIndexOf('$');
-      const options = line.slice(separator + 1).split(',');
-      // The rule is being evaluated against a top-level popup, independently of site network traffic.
-      const kept = options.filter((option) => option !== 'popup' && option !== 'subdocument' && option !== 'document');
-      rules.push(line.slice(0, separator) + (kept.length ? '$' + kept.join(',') : ''));
-    }
-    popupRules = { engine: FiltersEngine.parse(rules.join('\n'), { loadExtendedSelectors: false }), Request };
+    popupRules = { engine: loadFilterEngine(FiltersEngine, popupPath, compilePopupRules), Request };
   } catch {
     popupRules = null;
   }
@@ -100,6 +110,7 @@ function isYouTubeAdSurface(address) {
 if (require.main === module && process.argv[2] === '--compile') {
   const { FiltersEngine } = require('@ghostery/adblocker');
   fs.writeFileSync(compiledPath, compilePageRules(FiltersEngine).serialize());
+  fs.writeFileSync(popupPath, compilePopupRules(FiltersEngine).serialize());
 }
 
 module.exports = { isAdvertisingPopup, isAdvertisingRequest, cosmeticStyles, isYouTubeAdSurface };

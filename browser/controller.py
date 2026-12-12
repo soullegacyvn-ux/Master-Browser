@@ -88,7 +88,8 @@ def run():
         if report != last_report:
             print(json.dumps(report, separators=(",", ":")), flush=True)
             last_report = report
-        time.sleep(0.012)
+        # Only discovery needs to run when no controller is attached.
+        time.sleep(0.012 if controllers else 0.1)
 
 
 if __name__ == "__main__":

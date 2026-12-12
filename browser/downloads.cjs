@@ -16,6 +16,7 @@ const driveFailures = new Set(['drive-access', 'drive-unavailable', 'drive-quota
 const fileFailures = new Set(['download-timeout', 'download-network', 'download-access', 'download-changed']);
 const connectionTimeout = 30_000;
 const standardRate = 2 * 1024 * 1024;
+const retryProgressBytes = 1024 * 1024;
 const exec = promisify(execFile);
 const atomicRename = `
 import ctypes, os, sys
@@ -72,14 +73,14 @@ async function publishExclusive(source, target) {
   }
 }
 
-function requestDownload(session, url, signal, range) {
+function requestDownload(session, url, signal, { range, restart = false } = {}) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const headers = range ? {
       Range: `bytes=${range.start}-${range.end}`,
       'If-Range': range.validator.value,
       'Accept-Encoding': 'identity',
-    } : undefined;
+    } : restart ? { 'Accept-Encoding': 'identity' } : undefined;
     const request = net.request({ session, url, credentials: 'include', redirect: 'manual',
       ...(headers && { headers, cache: 'no-store' }),
     });
@@ -88,7 +89,7 @@ function requestDownload(session, url, signal, range) {
     const detachAbort = () => signal.removeEventListener('abort', abort);
     signal.addEventListener('abort', abort, { once: true });
     request.on('redirect', (_status, _method, next) => {
-      if (range) {
+      if (range || restart) {
         reject(new ChangedDownload('The file moved during the download'));
         request.abort();
         return;
@@ -119,7 +120,9 @@ function requestDownload(session, url, signal, range) {
   });
 }
 
-function createDownloads(session, { directory, defaultFolder, update, onStart, youtube, fullSpeed }) {
+function createDownloads(session, {
+  directory, defaultFolder, update, onStart, youtube, fullSpeed, progressVisible = () => true,
+}) {
   const file = directory && path.join(directory, 'downloads.json');
   let stored;
   try { if (file) stored = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
@@ -197,10 +200,10 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       clearTimeout(updateTimer);
       updateTimer = undefined;
       update();
-    } else if (!updateTimer) {
+    } else if (!updateTimer && progressVisible()) {
       updateTimer = setTimeout(() => {
         updateTimer = undefined;
-        update();
+        if (progressVisible()) update();
       }, 220);
     }
   }
@@ -280,6 +283,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
     const file = path.join(stagePath(entry.file, entry.id), 'parallel');
     const transfer = createParallelDownload(session, {
       ...candidate, url: webURL(candidate.url) || entry.url, file,
+      onSegmentsReady: fallback?.release,
       onMode(count) {
         entry.connections = count;
         changed(true);
@@ -533,7 +537,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
     function read(state = item.getState()) {
       entry.received = item.getReceivedBytes();
       entry.total = item.getTotalBytes();
-      if (entry.received < retryProgress || entry.received - retryProgress >= 1024 * 1024) {
+      if (entry.received < retryProgress || entry.received - retryProgress >= retryProgressBytes) {
         nativeRetries = 0;
         retryProgress = entry.received;
       }
@@ -567,8 +571,9 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
 
     item.on('updated', (_event, state) => {
       if (closed || entry.terminal || parallel) return;
+      const previous = entry.state;
       read(state);
-      changed();
+      changed(previous !== entry.state);
     });
     item.once('done', async (_event, state) => {
       nativeDone = true;
@@ -724,8 +729,10 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
     async function resumeResponse() {
       const start = entry.received;
       const end = entry.total - 1;
+      const restart = !response;
+      const options = restart ? { restart: true } : { range: { start, end, validator } };
       const { response: resumed } = await waitForNetwork(() =>
-        requestDownload(session, address, attempt.signal, { start, end, validator }));
+        requestDownload(session, address, attempt.signal, options));
       const { headers, statusCode } = resumed;
       if (unavailableStatus(statusCode)) throw new UnavailableDownload('The file link is no longer available');
       if (statusCode !== 206 && ![200, 412, 416].includes(statusCode)) {
@@ -741,7 +748,10 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
         }
         throw error;
       }
-      if (statusCode !== 206 || headers['content-range'] !== `bytes ${start}-${end}/${entry.total}` ||
+      const matches = restart
+        ? statusCode === 200 && !headers['content-range'] && headers['content-length'] === String(entry.total)
+        : statusCode === 206 && headers['content-range'] === `bytes ${start}-${end}/${entry.total}`;
+      if (!matches ||
           headers[validator.header] !== validator.value ||
           (headers['content-encoding'] && headers['content-encoding'].toLowerCase() !== 'identity') ||
           (headers['content-length'] !== undefined && headers['content-length'] !== String(entry.total - start))) {
@@ -767,6 +777,7 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       }
       let failure;
       try {
+        let lastProgress = entry.received;
         for (let retries = 0; ; retries++) {
           try {
             await waitWhilePaused();
@@ -778,6 +789,8 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
                 await delay(Math.min(remaining, 60_000), undefined, { signal: controller.signal });
               }
               await waitWhilePaused();
+            }
+            if (retries || !response) {
               timedOut = false;
               retryAt = 0;
               attempt = new AbortController();
@@ -820,7 +833,11 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
           } catch (error) {
             attempt.abort();
             if (controller.signal.aborted) break;
-            const manualResume = retries === retryLimit || error.deferRetry;
+            if (entry.received - lastProgress >= retryProgressBytes) {
+              lastProgress = entry.received;
+              retries = 0;
+            }
+            const manualResume = retries >= retryLimit || error.deferRetry;
             if (error instanceof ChangedDownload) failure = 'download-changed';
             else if (error instanceof UnavailableDownload) failure = 'download-access';
             else if (['EACCES', 'EDQUOT', 'EFBIG', 'EIO', 'ENOSPC', 'EPERM', 'EROFS'].includes(error.code)) failure = 'folder-error';
@@ -905,6 +922,12 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
         registerParallel(entry, { url: address, size: entry.total, validator }, {
           done: () => controller.signal.aborted,
           cancel: abortNetwork,
+          // Keep the original connection for unsupported ranges. Once every range
+          // is validated, a later fallback can restart a checked full GET instead.
+          release() {
+            attempt.abort();
+            response = undefined;
+          },
           start: () => void consume().catch(fail),
         }, name);
         downloadsInParallel.get(entry.id).resume();
@@ -952,10 +975,11 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       entry.staged = true;
       child = youtube?.start(canonical, stage, (received, total) => {
         if (closed || entry.terminal || !Number.isFinite(received)) return;
+        const previous = entry.state;
         entry.state = 'progressing';
         entry.received = Math.max(0, received);
         entry.total = Number.isFinite(total) ? Math.max(0, total) : 0;
-        changed();
+        changed(previous !== entry.state);
       }, rateLimit);
       if (!child) throw new Error();
     } catch {
@@ -1094,7 +1118,12 @@ function createDownloads(session, { directory, defaultFolder, update, onStart, y
       closed = true;
       clearTimeout(updateTimer);
       driveRequests.clear();
-      for (const native of items.values()) native.stopRetry();
+      for (const [id, native] of items) {
+        native.stopRetry();
+        // A private profile has no history to recover orphaned transfers.
+        // Segmented items are canceled below along with their native fallback.
+        if (!directory && !downloadsInParallel.has(id)) native.cancel();
+      }
       for (const transfer of downloadsInParallel.values()) {
         if (transfer.suspend) transfer.suspend();
         else transfer.cancel();

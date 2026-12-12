@@ -1,6 +1,18 @@
 # Release audit
 
-Master Browser 0.2.42 with Decky plugin 0.1.27.
+Master Browser 0.2.43 with Decky plugin 0.1.28.
+
+## Checks for this release
+
+- Isolated Electron tests on Bazzite covered interrupted and resumed downloads. An 8 MiB single stream recovered automatically from six successive disconnections with progress and matched the original bytes. The four-part downloader released its spare direct connection after validating all four ranges. Tests covered unsupported ranges, a later return to a full transfer, and rejection of changed file identifiers.
+- Closing the last private tab with an unfinished download offered a choice with **Keep tab open** focused by default. Canceling a private transfer cleaned up temporary data, including a paused Chromium download.
+- Premium cosmetic filtering resumed across a long page and a 1,100-token class list. Tests covered site exceptions, late banners, earlier rules, private tabs, sign-out, and a simulated YouTube player. Live ad delivery varies by provider.
+- Simulated controller input covered history, pointer movement between the page and either toolbar edge, tab context menus, and address selection. A separate empty-page test found 6–7 gamepad checks in three seconds with no connected controller, down from 180 on 0.2.42. Hidden pages stayed idle. This measures callbacks, not battery life.
+- Both EasyList engines are compiled at packaging time. The Decky installer checks for both generated files. The companion button checks the stable catalog version, repository, asset path, and SHA-256 format before handing the installer request to Decky.
+
+These tests used isolated profiles and virtual input. Physical SteamOS coverage remains pending.
+
+## Architecture and earlier release checks
 
 - Website renderers use Electron's sandbox and context isolation with Node integration disabled. The packaged toolbar owns the browser actions bridge. Website permissions are denied by default, with fullscreen available only to the visible active tab.
 - The Decky backend runs as the desktop user. The browser installer checks the official Electron 45.7.0 ZIP against its upstream SHA-256 and checks that the menu, download access verifier and popup rules are present. The Browser shortcut stays tied to the active Steam account.
@@ -19,6 +31,6 @@ Master Browser 0.2.42 with Decky plugin 0.1.27.
 - Test purchases and trials used disposable signed fixtures. Invalid signatures, different device IDs and expired trials kept Standard speed. The PRO indicator follows verified access and links to the Premium panel. The shared store bridge was exercised with simulated activation and a substituted checkout destination.
 - Deleting a completed download required confirmation and a recorded file identity. The tests kept both a replacement file at the same path and a same-size file associated with legacy history. Legacy entries retain history removal and Show in folder.
 - Testing used Bazzite Gaming Mode on a GPD handheld and isolated Linux fixtures. SteamOS Stable, Beta and Preview hardware coverage remains pending.
-- The Decky and standalone bundles contain the same Browser runtime tested in the preview. The release audit compared first-party files byte-for-byte using the packaging paths documented in the README. It also checked the compiled EasyList and production npm dependencies against a fresh build.
+- The Decky and standalone bundles share the same browser kit. The README documents how source paths map to the packaged files.
 
 Master Collection by Vincent.

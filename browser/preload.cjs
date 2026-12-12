@@ -10,6 +10,7 @@ let nativeController;
 let keyboardVisible = false;
 let pointerLayout;
 let incomingPointer;
+let wakeController;
 
 // Serialized into YouTube's page world. This uses only standard web APIs.
 function filterYouTubePlayerAds(enabled) {
@@ -150,7 +151,10 @@ function filterYouTubePlayerAds(enabled) {
 
 if (process.isMainFrame) {
   ipcRenderer.on('pointer-layout', (_event, layout) => { pointerLayout = layout; });
-  ipcRenderer.on('pointer-entry', (_event, x, y) => { incomingPointer = { x, y }; });
+  ipcRenderer.on('pointer-entry', (_event, x, y) => {
+    incomingPointer = { x, y };
+    wakeController?.();
+  });
   ipcRenderer.on('deck-input', (_event, controller, visible) => {
     const prior = nativeController?.[0];
     const buttons = controller?.[0];
@@ -162,6 +166,7 @@ if (process.isMainFrame) {
     }
     nativeController = controller;
     keyboardVisible = visible;
+    wakeController?.();
   });
   window.addEventListener('blur', () => { nativePresses.length = 0; });
 }
@@ -197,6 +202,14 @@ function previewTyping() {
   if (field instanceof HTMLInputElement && !['text', 'search', 'email', 'url', 'tel'].includes(field.type)) return null;
   if (chrome && (field.id !== 'address' || field !== document.getElementById('address'))) return null;
   if (privatePreviewField(field)) return null;
+  const sensitiveLabel = /pass[\s_-]*(?:word|code)|(?:verification|security|auth)[\s_-]*code|(?:^|[^a-z])(?:otp|pin|cvv|cvc|csc)(?:[^a-z]|$)|mật khẩu|mã xác minh/i;
+  for (let index = 0; index < 8 && field.labels?.[index]; index++) {
+    if (sensitiveLabel.test(field.labels[index].textContent.slice(0, 256))) return null;
+  }
+  for (const id of (field.getAttribute('aria-labelledby') || '').slice(0, 256).split(/\s+/, 8)) {
+    const label = id && document.getElementById(id);
+    if (label && label !== field && sensitiveLabel.test(label.textContent.slice(0, 256))) return null;
+  }
   if (!chrome && field.form && (field.form.elements.length > 128 ||
       Array.from(field.form.elements).some(privatePreviewField))) return null;
   const style = getComputedStyle(field);
@@ -358,15 +371,20 @@ function watchVideoButton() {
   }
 
   function layout() {
-    if (!settings.enabled) return;
+    clearTimeout(timer);
+    timer = undefined;
+    if (!settings.enabled || document.visibilityState !== 'visible') return;
     const now = performance.now();
     const fullscreen = document.fullscreenElement;
     if (now - lastScan > 600) {
       anchors = Array.from(document.querySelectorAll('video, ' + embedded)).slice(0, 32);
       lastScan = now;
     }
+    // Active players follow scrolling. Pages without a player only need a slow
+    // fallback for dynamically inserted embeds that do not emit media events.
+    timer = setTimeout(layout, anchors.length ? 120 : 2000);
     let best;
-    if (document.visibilityState === 'visible' && !(fullscreen instanceof HTMLVideoElement)) {
+    if (!(fullscreen instanceof HTMLVideoElement)) {
       for (const element of anchors) {
         if (!element.isConnected || (fullscreen && !fullscreen.contains(element)) ||
             !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
@@ -401,18 +419,29 @@ function watchVideoButton() {
     host.style.setProperty('display', 'flex', 'important');
   }
 
+  let refreshFrame;
+  function refreshVideo() {
+    if (!settings.enabled || refreshFrame !== undefined) return;
+    refreshFrame = requestAnimationFrame(() => {
+      refreshFrame = undefined;
+      lastScan = -Infinity;
+      layout();
+    });
+  }
+  for (const type of ['loadedmetadata', 'play', 'emptied', 'fullscreenchange', 'visibilitychange']) {
+    document.addEventListener(type, refreshVideo, true);
+  }
   ipcRenderer.on('video-button-settings', (_event, next) => {
+    const changed = settings.enabled !== next.enabled || settings.language !== next.language ||
+      settings.youtube !== next.youtube;
     settings = next;
     if (settings.enabled) {
-      if (!timer) {
-        lastScan = -Infinity;
-        timer = setInterval(layout, 120);
-      }
-      layout();
+      if (changed || timer === undefined) refreshVideo();
     } else {
-      clearInterval(timer);
-      timer = undefined;
-      selected = undefined;
+      clearTimeout(timer);
+      if (refreshFrame !== undefined) cancelAnimationFrame(refreshFrame);
+      refreshFrame = timer = selected = undefined;
+      anchors = [];
       host?.remove();
     }
   });
@@ -476,107 +505,156 @@ if (process.isMainFrame) {
     window.addEventListener('click', activateLink);
     window.addEventListener('auxclick', activateLink);
 
-    // Only send bounded DOM features to the local filter engine, in occasional batches.
-    const cosmeticRoots = new Set();
-    const cosmeticIds = new Set();
-    const cosmeticClasses = new Set();
-    const featureLimit = 256;
-    let cosmeticTimer;
-    let cosmeticRequest = 0;
-    let cosmeticLocation;
-    let cosmeticStyle;
-    let appliedCosmeticCSS = '';
-    let cosmeticEnabled = false;
+    // The IPC limit applies to each batch, not to the lifetime of an infinite-scroll page.
+    function installCosmeticFilter() {
+      const roots = new Map();
+      const seenIds = new Set();
+      const seenClasses = new Set();
+      const sheets = new Map();
+      let styleSize = 0;
+      let enabled = false;
+      let address;
+      let generation = 0;
+      let initial = true;
+      let timer;
+      let overflowTimer;
+      let iterator;
+      let element;
+      let classIndex;
 
-    function flushCosmeticFeatures() {
-      cosmeticTimer = undefined;
-      if (!cosmeticEnabled || document.visibilityState !== 'visible') return;
-      const locationChanged = location.href !== cosmeticLocation;
-      const count = cosmeticIds.size + cosmeticClasses.size;
-      let remaining = 768;
-      for (const root of cosmeticRoots) {
-        if (remaining === 0) break;
-        if (!root.isConnected) continue;
-        const tree = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-        for (let element = root, scanned = 0; element && scanned < 384 && remaining > 0; element = tree.nextNode(), scanned++) {
-          remaining -= 1;
-          if (cosmeticIds.size < featureLimit && element.id && element.id.length <= 64) cosmeticIds.add(element.id);
-          for (const name of element.classList) {
-            if (cosmeticClasses.size >= featureLimit) break;
-            if (name.length <= 64) cosmeticClasses.add(name);
+      function stopScanning() {
+        observer.disconnect();
+        clearTimeout(timer);
+        clearTimeout(overflowTimer);
+        timer = overflowTimer = iterator = element = undefined;
+        roots.clear();
+      }
+
+      function reset() {
+        stopScanning();
+        generation++;
+        initial = true;
+        address = undefined;
+        seenIds.clear();
+        seenClasses.clear();
+        for (const key of sheets.values()) webFrame.removeInsertedCSS(key);
+        sheets.clear();
+        styleSize = 0;
+      }
+
+      function schedule(delay) {
+        if (timer === undefined) timer = setTimeout(flush, delay);
+      }
+
+      function collect(value, seen, batch) {
+        if (!value || value.length > 64 || seen.has(value)) return;
+        if (seen.size >= 4096) seen.delete(seen.values().next().value);
+        seen.add(value);
+        batch.push(value);
+      }
+
+      function flush() {
+        timer = undefined;
+        if (!enabled || document.visibilityState !== 'visible') return;
+        if (address !== location.href) return startScanning();
+
+        const ids = [];
+        const classes = [];
+        const deadline = performance.now() + 2;
+        // Resume both the subtree and long class lists. An attribute change only needs its target.
+        let tokens = 768;
+        for (let i = 0; i < 384 && performance.now() < deadline; i++) {
+          if (!element) {
+            if (!iterator) {
+              if (!roots.size) break;
+              const [root, subtree] = roots.entries().next().value;
+              roots.delete(root);
+              if (!root.isConnected) continue;
+              if (subtree) iterator = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+              else element = root;
+            }
+            if (iterator) {
+              element = iterator.root.isConnected && iterator.nextNode();
+              if (!element) {
+                iterator = undefined;
+                continue;
+              }
+            }
+            classIndex = 0;
+            collect(element.id, seenIds, ids);
           }
-          if (cosmeticIds.size >= featureLimit && cosmeticClasses.size >= featureLimit) break;
+          const names = element.classList;
+          while (classIndex < names.length && classes.length < 256 && tokens > 0) {
+            collect(names[classIndex++], seenClasses, classes);
+            tokens--;
+          }
+          if (classIndex >= names.length) element = undefined;
+          if (tokens === 0 || classes.length === 256 || ids.length === 256) break;
         }
+        if (initial || ids.length || classes.length) {
+          ipcRenderer.send('ad-cosmetic-features', generation, ids, classes, initial);
+          initial = false;
+        }
+        if (element || iterator || roots.size) schedule(24);
       }
-      cosmeticRoots.clear();
-      if (locationChanged || count !== cosmeticIds.size + cosmeticClasses.size) {
-        cosmeticLocation = location.href;
-        ipcRenderer.send('ad-cosmetic-features', ++cosmeticRequest, [...cosmeticIds], [...cosmeticClasses]);
-      }
-    }
 
-    function scheduleCosmeticFeatures() {
-      if (cosmeticTimer === undefined && document.visibilityState === 'visible') {
-        cosmeticTimer = setTimeout(flushCosmeticFeatures, 120);
-      }
-    }
-
-    const cosmeticObserver = new MutationObserver((changes) => {
-      if (document.visibilityState !== 'visible' ||
-          (cosmeticIds.size >= featureLimit && cosmeticClasses.size >= featureLimit)) return;
-      for (const change of changes) {
-        if (cosmeticRoots.size >= 20) break;
-        if (change.type === 'attributes') cosmeticRoots.add(change.target);
-        else {
-          for (const node of change.addedNodes) {
-            if (node.nodeType === Node.ELEMENT_NODE) cosmeticRoots.add(node);
-            if (cosmeticRoots.size >= 20) break;
+      const observer = new MutationObserver((changes) => {
+        if (!enabled || document.visibilityState !== 'visible' || roots.get(document.documentElement)) return;
+        let budget = 256;
+        for (const change of changes) {
+          if (--budget <= 0 || roots.size >= 128) {
+            // Coalesce bursts without restarting an in-progress walk or retaining unbounded nodes.
+            if (overflowTimer === undefined) overflowTimer = setTimeout(() => {
+              overflowTimer = undefined;
+              roots.set(document.documentElement, true);
+              schedule(24);
+            }, 2500);
+            break;
+          }
+          if (change.type === 'attributes') {
+            if (!roots.has(change.target)) roots.set(change.target, false);
+          } else if (change.addedNodes.length > 16) {
+            roots.set(change.target, true);
+          } else {
+            for (const node of change.addedNodes) {
+              if (node.nodeType === Node.ELEMENT_NODE) roots.set(node, true);
+            }
           }
         }
-      }
-      if (cosmeticRoots.size) scheduleCosmeticFeatures();
-    });
-
-    function reconsiderCosmetics() {
-      if (!cosmeticEnabled || document.visibilityState !== 'visible' || !document.documentElement) return;
-      if (cosmeticLocation !== location.href) {
-        cosmeticIds.clear();
-        cosmeticClasses.clear();
-      }
-      cosmeticObserver.observe(document.documentElement, {
-        childList: true, subtree: true, attributes: true, attributeFilter: ['id', 'class'],
+        if (roots.size) schedule(120);
       });
-      cosmeticRoots.add(document.documentElement);
-      scheduleCosmeticFeatures();
-    }
 
-    window.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') reconsiderCosmetics();
-      else cosmeticObserver.disconnect();
-    });
-    ipcRenderer.on('ad-cosmetic-access', (_event, enabled) => {
-      if (cosmeticEnabled === enabled && (!enabled || cosmeticLocation === location.href)) return;
-      cosmeticEnabled = enabled === true;
-      if (cosmeticEnabled) reconsiderCosmetics();
-      else {
-        cosmeticObserver.disconnect();
-        clearTimeout(cosmeticTimer);
-        cosmeticTimer = undefined;
-        cosmeticRoots.clear();
-        cosmeticIds.clear();
-        cosmeticClasses.clear();
-        cosmeticLocation = undefined;
-        if (cosmeticStyle !== undefined) webFrame.removeInsertedCSS(cosmeticStyle);
-        cosmeticStyle = undefined;
-        appliedCosmeticCSS = '';
+      function startScanning() {
+        if (!enabled || document.visibilityState !== 'visible' || !document.documentElement) return;
+        if (address !== location.href) {
+          reset();
+          address = location.href;
+        }
+        observer.observe(document.documentElement, {
+          childList: true, subtree: true, attributes: true, attributeFilter: ['id', 'class'],
+        });
+        roots.set(document.documentElement, true);
+        schedule(120);
       }
-    });
-    ipcRenderer.on('ad-cosmetic-css', (_event, id, address, styles) => {
-      if (!cosmeticEnabled || id !== cosmeticRequest || address !== location.href || styles === appliedCosmeticCSS) return;
-      if (cosmeticStyle !== undefined) webFrame.removeInsertedCSS(cosmeticStyle);
-      cosmeticStyle = styles ? webFrame.insertCSS(styles, { cssOrigin: 'user' }) : undefined;
-      appliedCosmeticCSS = styles;
-    });
+
+      window.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') startScanning();
+        else stopScanning();
+      });
+      ipcRenderer.on('ad-cosmetic-access', (_event, allowed) => {
+        if (enabled === allowed && (!allowed || address === location.href)) return;
+        enabled = allowed === true;
+        if (enabled) startScanning();
+        else reset();
+      });
+      ipcRenderer.on('ad-cosmetic-css', (_event, id, url, styles) => {
+        if (!enabled || id !== generation || url !== location.href || url !== address ||
+            !styles || sheets.has(styles) || sheets.size >= 128 || styleSize + styles.length > 262144) return;
+        sheets.set(styles, webFrame.insertCSS(styles, { cssOrigin: 'user' }));
+        styleSize += styles.length;
+      });
+    }
+    installCosmeticFilter();
 
     if (location.protocol === 'https:' && !location.port &&
         ['www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com',
@@ -743,14 +821,30 @@ if (process.isMainFrame) {
       hideCursor();
     });
 
+    let frame;
+    let discoveryTimer;
+    wakeController = () => {
+      clearTimeout(discoveryTimer);
+      if (frame === undefined) frame = requestAnimationFrame(poll);
+    };
+    for (const type of ['focus', 'blur', 'gamepadconnected', 'gamepaddisconnected', 'pageshow']) {
+      window.addEventListener(type, wakeController);
+    }
+    document.addEventListener('visibilitychange', wakeController);
+
     function poll(now) {
-      requestAnimationFrame(poll);
-      const step = Math.min(32, now - frameTime);
+      frame = undefined;
+      // The first movement after idle must not include time spent asleep.
+      const elapsed = now - frameTime;
+      const step = elapsed > 40 ? 1000 / 60 : Math.min(32, elapsed);
       frameTime = now;
-      const pad = !keyboardVisible && document.hasFocus() && (nativeController ||
-        Array.from(navigator.getGamepads?.() || [])
-          .filter((item) => item?.mapping === 'standard')
-          .map((item) => [item.buttons.map((button) => button.pressed), item.axes])[0]);
+      const focused = !keyboardVisible && document.visibilityState === 'visible' && document.hasFocus();
+      let pad = focused && nativeController;
+      if (focused && !pad) {
+        const device = Array.from(navigator.getGamepads?.() || []).find((item) => item?.mapping === 'standard');
+        if (device) pad = [device.buttons.map((button) => button.pressed), device.axes];
+        else discoveryTimer = setTimeout(wakeController, 500);
+      }
       if (!pad) {
         previous = null;
         nativePresses.length = 0;
@@ -758,6 +852,10 @@ if (process.isMainFrame) {
         return;
       }
       const [buttons, axes] = pad;
+      // SDL reports button edges via IPC. Only continuous movement or a connected
+      // browser gamepad needs animation frames between those events.
+      if (!nativeController || axes.some((value) => Math.abs(value) >= 0.19) ||
+          (!chrome && (buttons[12] || buttons[13] || buttons[14] || buttons[15]))) wakeController();
       const lastButtons = previous;
       const pressed = (index) => lastButtons && buttons[index] && !lastButtons[index];
       const presses = nativeController ? nativePresses.splice(0) : [buttons.map((_button, index) => pressed(index))];
@@ -830,6 +928,6 @@ if (process.isMainFrame) {
       }
     }
 
-    requestAnimationFrame(poll);
+    wakeController();
   }, { once: true });
 }

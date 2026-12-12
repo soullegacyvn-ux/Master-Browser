@@ -29,6 +29,8 @@ let deleteDownloadId;
 const translations = {
   en: {
     toolbar: 'Browser tools', toolbarPosition: 'Toolbar position', toolbarTop: 'Top', toolbarBottom: 'Bottom', appearance: 'Appearance', privacy: 'Privacy', media: 'Video',
+    'private-close': 'Close the last private tab?', keepPrivate: 'Keep tab open', stopPrivate: 'Cancel downloads and close',
+    privateWarning: 'Closing this tab cancels unfinished private downloads. Completed files stay on disk.',
     privateTab: 'Private tab', newPrivateTab: 'New private tab', newRegularTab: 'New regular tab',
     privateSession: 'Private tabs keep their browsing session in memory.',
     siteData: 'Website data', clearSite: 'Clear website data', clear: 'Clear', clearing: 'Clearing…',
@@ -113,6 +115,8 @@ const translations = {
     loading: 'Loading…', invalid: 'Enter an HTTP(S) address or a search term.',
   },
   vi: {
+    'private-close': 'Đóng tab riêng tư cuối cùng?', keepPrivate: 'Giữ tab mở', stopPrivate: 'Hủy tải và đóng',
+    privateWarning: 'Đóng tab này sẽ hủy các lượt tải riêng tư chưa hoàn tất. Các tệp đã tải xong vẫn được giữ lại.',
     toolbar: 'Công cụ trình duyệt', toolbarPosition: 'Vị trí thanh công cụ', toolbarTop: 'Trên', toolbarBottom: 'Dưới', appearance: 'Giao diện', privacy: 'Riêng tư', media: 'Video',
     privateTab: 'Tab riêng tư', newPrivateTab: 'Mở tab riêng tư', newRegularTab: 'Mở tab thường',
     privateSession: 'Phiên duyệt riêng tư được giữ trong bộ nhớ.',
@@ -533,7 +537,13 @@ function renderPanel() {
     items.append(item);
   }
 
-  if (kind === 'tabs') {
+  if (kind === 'private-close') {
+    controls.append(
+      button(copy.keepPrivate, 'keep-private', () => window.deck.action('page'), true),
+      button(copy.stopPrivate, 'stop-private', () => window.deck.action('confirm-private-close')),
+    );
+    items.append(hint(copy.privateWarning));
+  } else if (kind === 'tabs') {
     controls.append(button(copy.newTab, 'new-tab', () => window.deck.action('new-tab')));
     for (const tab of state.tabs) {
       const selectTab = button(tabLabel(tab, copy), 'tab-' + tab.id,

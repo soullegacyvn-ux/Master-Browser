@@ -1,9 +1,4 @@
-type CompanionRelease = {
-  name: string;
-  version: string;
-  artifact: string;
-  checksum: string;
-};
+import { companionRelease } from './companion-catalog';
 
 type DeckyBackend = {
   call<T>(route: string, ...args: Array<string | number>): Promise<T>;
@@ -19,21 +14,23 @@ function withTimeout<T>(operation: Promise<T>) {
   return Promise.race([operation, timeout]).finally(() => clearTimeout(timer));
 }
 
-export async function requestCompanionInstall(release: CompanionRelease) {
-  if (requests.has(release.name)) return 'pending';
+export async function requestCompanionInstall() {
+  const name = 'Master Keyboard';
+  if (requests.has(name)) return 'pending';
   const backend = (window as Window & { DeckyBackend?: DeckyBackend }).DeckyBackend;
   if (!backend) throw new Error('Decky installer is unavailable');
 
-  requests.add(release.name);
+  requests.add(name);
   try {
     const plugins = await withTimeout(backend.call<Array<{ name: string }>>('loader/get_plugins'));
-    if (plugins.some((plugin) => plugin.name === release.name)) return 'already-installed';
+    if (plugins.some((plugin) => plugin.name === name)) return 'already-installed';
 
+    const release = await companionRelease(name, '1.2.24');
     await withTimeout(backend.call<void>(
-      'utilities/install_plugin', release.artifact, release.name, release.version, release.checksum, 0,
+      'utilities/install_plugin', release.artifact, name, release.version, release.checksum, 0,
     ));
     return 'confirm';
   } finally {
-    requests.delete(release.name);
+    requests.delete(name);
   }
 }

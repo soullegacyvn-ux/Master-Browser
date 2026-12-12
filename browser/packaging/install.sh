@@ -28,6 +28,7 @@ app_healthy() {
   [[ -s "$1/main.cjs" && -s "$1/index.html" && -s "$1/preload.cjs" && -s "$1/ui.js" && -s "$1/style.css" &&
      -s "$1/context-menu.html" && -s "$1/context-menu.js" && -s "$1/download-access.cjs" &&
      -s "$1/filter-lists/easylist.txt" && -s "$1/filter-lists/easylist.bin" &&
+     -s "$1/filter-lists/easylist-popup.bin" &&
      -f "$1/hevc-playback.cjs" && -s "$1/hevc-playback.cjs" &&
      -f "$1/hevc-preload.cjs" && -s "$1/hevc-preload.cjs" &&
      -s "$1/node_modules/@ghostery/adblocker/package.json" && -s "$1/electron-version" &&

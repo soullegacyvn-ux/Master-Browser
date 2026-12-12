@@ -22,7 +22,7 @@ Master Keyboard Premium enables ad blocking in normal and private tabs. EasyList
 
 Open regular tabs and the selected regular tab are saved locally and restored at startup. Chromium keeps persistent cookies and site storage in the local profile. Use **Settings → Privacy → Clear website data** to clear the current website's storage and cookies. Cookies can share a registrable domain, so the confirmation explains the potential sign-out scope.
 
-Open a **New private tab** from Privacy or with `Ctrl+Shift+N`. Private tabs use an isolated in-memory browsing profile and are omitted from session restore. Their downloads list is temporary. Files you download remain in the selected folder.
+Open a **New private tab** from Privacy or with `Ctrl+Shift+N`. Private tabs use an isolated in-memory browsing profile and are omitted from session restore. Their downloads list is temporary. When you close the last private tab with unfinished downloads, you can keep the tab open or cancel those transfers. Completed files stay in the selected folder.
 
 ## Toolbar placement
 
@@ -73,7 +73,7 @@ Select **Steam menu** on the browser toolbar to choose a running game while the 
 
 In Gaming Mode, selecting a text field in the Master Browser Steam shortcut opens the Steam keyboard through the Decky plugin. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
 
-In Gaming Mode, choose **Install Master Keyboard** on the new tab page or in Master Browser's Decky panel to open Decky's installer. On the desktop, **Download Master Keyboard** saves the stable release ZIP through Downloads.
+In Gaming Mode, choose **Install Master Keyboard** on the new tab page or in Master Browser's Decky panel to open Decky's installer. The install button reads the stable release and SHA-256 from the Master Keyboard update catalog and checks the GitHub download path before opening Decky’s installer. On the desktop, **Download Master Keyboard** saves the stable release ZIP through Downloads.
 
 The Linux x86-64 installer archive also includes a standalone browser installer. See `INSTALL.txt` in the archive. Update the Decky plugin through the same channel you used to install it. Quit and reopen the browser to use the installed version.
 
@@ -102,7 +102,7 @@ pnpm run build
 
 The installable ZIP must contain a top-level `Master Browser/` directory with `plugin.json`, `package.json`, `main.py`, `dist/index.js`, and the generated `assets/browser-kit` directory.
 
-To compare the installable ZIP with the release tag, match `assets/browser-kit/app/` to `browser/` and `assets/browser-kit/install.sh` to `browser/packaging/install.sh`. Rollup builds `dist/` from `src/`. The browser kit builds `filter-lists/easylist.bin` from the bundled EasyList and installs the production dependencies pinned in `browser/package-lock.json` under `runtime-dependencies/`. Decky's builder strips `node_modules` from its output, so the installer restores that directory name at installation.
+To compare the installable ZIP with the release tag, match `assets/browser-kit/app/` to `browser/` and `assets/browser-kit/install.sh` to `browser/packaging/install.sh`. Rollup builds `dist/` from `src/`. The browser kit builds `filter-lists/easylist.bin` and `filter-lists/easylist-popup.bin` from the bundled EasyList and installs the production dependencies pinned in `browser/package-lock.json` under `runtime-dependencies/`. Decky's builder strips `node_modules` from its output, so the installer restores that directory name at installation.
 
 ## Third-party blocking components
 

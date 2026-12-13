@@ -17,6 +17,61 @@ const fileFailures = new Set(['download-timeout', 'download-network', 'download-
 const connectionTimeout = 30_000;
 const standardRate = 2 * 1024 * 1024;
 const retryProgressBytes = 1024 * 1024;
+const reconnectLimit = 30_000;
+const checkpointInterval = 10_000;
+const recoverable = new Set(['progressing', 'connecting', 'retrying', 'offline']);
+
+function responseError(status, headers) {
+  if (unavailableStatus(status)) return new UnavailableDownload('The file link is no longer available');
+  const error = new Error('Download request failed');
+  error.retryable = [408, 425, 429, 500, 502, 503, 504].includes(status);
+  const value = headers['retry-after'];
+  if (value && [429, 503].includes(status)) {
+    const after = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+    if (Number.isFinite(after) && after > 0) error.retryAfter = after;
+  }
+  return error;
+}
+
+// No polling while the network is down. Only the browser toolbar or the OS can wake
+// pending transfers early. The server's Retry-After remains a hard lower bound.
+function createReconnectQueue(connected) {
+  const pending = new Set();
+  let online = connected;
+  return {
+    get online() { return online; },
+    network(connected) {
+      online = connected;
+      for (const schedule of pending) schedule(connected);
+    },
+    wait(signal, backoff, retryAt = 0) {
+      return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        let timer;
+        let due = Date.now() + backoff;
+        function finish() {
+          clearTimeout(timer);
+          pending.delete(schedule);
+          signal.removeEventListener('abort', finish);
+          if (signal.aborted) reject(signal.reason);
+          else resolve();
+        }
+        function schedule(wake) {
+          clearTimeout(timer);
+          if (!online) return;
+          if (wake) due = 0;
+          const remaining = Math.max(retryAt, due) - Date.now();
+          if (remaining <= 0) finish();
+          else timer = setTimeout(schedule, Math.min(remaining, 60_000));
+        }
+        pending.add(schedule);
+        signal.addEventListener('abort', finish, { once: true });
+        schedule();
+      });
+    },
+  };
+}
+
 const exec = promisify(execFile);
 const atomicRename = `
 import ctypes, os, sys
@@ -121,7 +176,7 @@ function requestDownload(session, url, signal, { range, restart = false } = {}) 
 }
 
 function createDownloads(session, {
-  directory, defaultFolder, update, onStart, youtube, fullSpeed, progressVisible = () => true,
+  directory, defaultFolder, update, onStart, youtube, fullSpeed, progressVisible = () => true, online = true,
 }) {
   const file = directory && path.join(directory, 'downloads.json');
   let stored;
@@ -129,10 +184,12 @@ function createDownloads(session, {
   let folder = typeof stored?.folder === 'string' && path.isAbsolute(stored.folder)
     ? stored.folder : defaultFolder;
   const entries = new Map();
+  const reconnect = createReconnectQueue(online);
   for (const entry of Array.isArray(stored?.entries) ? stored.entries.slice(0, 100) : []) {
     if (typeof entry?.id !== 'string' || typeof entry.name !== 'string' ||
         typeof entry.file !== 'string' || !path.isAbsolute(entry.file)) continue;
-    entries.set(entry.id, { ...entry, state: videoFailures.has(entry.state) || driveFailures.has(entry.state) || fileFailures.has(entry.state) ||
+    entries.set(entry.id, { ...entry, autoResume: !entry.terminal && recoverable.has(entry.state),
+      state: videoFailures.has(entry.state) || driveFailures.has(entry.state) || fileFailures.has(entry.state) ||
       ['completed', 'cancelled', 'folder-error'].includes(entry.state)
       ? entry.state : 'interrupted', terminal: true, canResume: false, url: webURL(entry.url) });
   }
@@ -246,9 +303,14 @@ function createDownloads(session, {
     return { size, validator };
   }
 
-  async function publish(source, entry, originalName = entry.name) {
+  async function publish(source, entry, originalName = entry.name, identity) {
     while (true) {
       try {
+        if (identity) {
+          const info = await files.lstat(source, { bigint: true });
+          if (!info.isFile() || info.nlink !== 1n || fileIdentity(info) !== identity ||
+              info.size !== BigInt(entry.received)) throw new Error('Staged file changed');
+        }
         await publishExclusive(source, entry.file);
         try { entry.fileIdentity = fileIdentity(await files.lstat(entry.file, { bigint: true })); } catch {}
         return;
@@ -263,16 +325,26 @@ function createDownloads(session, {
   function resumable(entry) {
     const candidate = entry.resume;
     if (!entry.url || !entry.staged || entry.state !== 'interrupted' || !candidate ||
-        !/^[0-9a-f-]{36}$/.test(entry.id) || !validCheckpoint(candidate.size, candidate.offsets) ||
+        !/^[0-9a-f-]{36}$/.test(entry.id) || candidate.size !== entry.total ||
+        !Number.isSafeInteger(candidate.size) || candidate.size <= 0 ||
+        (candidate.url != null && !webURL(candidate.url)) ||
         !['etag', 'last-modified'].includes(candidate.validator?.header) ||
-        typeof candidate.validator.value !== 'string' || !Number.isSafeInteger(entry.received) ||
-        entry.received <= 0 || entry.received > candidate.size) return false;
+        typeof candidate.validator.value !== 'string' || /[\r\n]/.test(candidate.validator.value) ||
+        !Number.isSafeInteger(entry.checkpointBytes) || entry.checkpointBytes <= 0 ||
+        entry.checkpointBytes > candidate.size) return false;
+    const single = candidate.mode === 'direct';
+    if (!single && (!validCheckpoint(candidate.size, candidate.offsets) ||
+        candidate.offsets.reduce((count, offset, index) =>
+          count + (offset - Math.floor(candidate.size * (index / 4))), 0) !== entry.checkpointBytes)) return false;
     try {
       const stage = stagePath(entry.file, entry.id);
-      const file = fs.lstatSync(path.join(stage, 'parallel'));
-      return fs.lstatSync(stage).isDirectory() && file.isFile() && file.size <= candidate.size &&
-        candidate.offsets.every((offset, index) =>
-          offset === Math.floor(candidate.size * (index / 4)) || offset <= file.size);
+      if (!fs.lstatSync(stage).isDirectory()) return false;
+      const info = fs.lstatSync(path.join(stage, single ? 'native' : 'parallel'), { bigint: true });
+      if (!info.isFile() || info.nlink !== 1n || info.size > candidate.size ||
+          (candidate.identity && candidate.identity !== fileIdentity(info))) return false;
+      if (single) return !!candidate.identity && info.size >= entry.checkpointBytes && entry.checkpointBytes < candidate.size;
+      return candidate.offsets.every((offset, index) =>
+        offset === Math.floor(candidate.size * (index / 4)) || offset <= info.size);
     } catch {
       return false;
     }
@@ -281,22 +353,36 @@ function createDownloads(session, {
   function registerParallel(entry, candidate, fallback, originalName) {
     const state = { paused: !fallback, running: null, controller: null, publishing: false, retrying: 0 };
     const file = path.join(stagePath(entry.file, entry.id), 'parallel');
+    let identity = candidate.identity;
+    let waiting;
+    let failures = 0;
+    let retryAt = entry.retryAt || 0;
     const transfer = createParallelDownload(session, {
       ...candidate, url: webURL(candidate.url) || entry.url, file,
       onSegmentsReady: fallback?.release,
+      checkFile(info) {
+        if (!identity) identity = fileIdentity(info);
+        return info.nlink === 1n && identity === fileIdentity(info);
+      },
+      onRetryAfter(at) {
+        if (closed || entry.terminal) return;
+        entry.retryAt = retryAt = at;
+        persist();
+      },
       onMode(count) {
         entry.connections = count;
         changed(true);
       },
       onProgress(received) {
-        if (entry.terminal || closed) return;
+        if (entry.terminal || closed || state.paused) return;
         entry.received = received;
+        failures = 0;
         changed();
       },
       onRetry(delta) {
         state.retrying += delta;
         if (closed || state.paused || state.publishing || entry.terminal) return;
-        const status = state.retrying > 0 ? 'retrying' : 'progressing';
+        const status = !reconnect.online ? 'offline' : state.retrying > 0 ? 'retrying' : 'progressing';
         if (entry.state !== status) {
           entry.state = status;
           changed(true);
@@ -304,8 +390,9 @@ function createDownloads(session, {
       },
       onCheckpoint: directory && ((offsets, received) => {
         if (entry.terminal || closed) return;
-        entry.resume = { size: candidate.size, validator: candidate.validator, offsets, url: webURL(candidate.url) || undefined };
-        entry.received = Math.max(entry.received, received);
+        entry.resume = { size: candidate.size, validator: candidate.validator, offsets, identity,
+          url: webURL(candidate.url) || undefined };
+        if (!state.paused) entry.received = Math.max(entry.received, received);
         entry.checkpointBytes = received;
         persist();
       }),
@@ -316,6 +403,7 @@ function createDownloads(session, {
       entry.terminal = true;
       entry.canResume = false;
       delete entry.resume;
+      delete entry.retryAt;
       delete entry.checkpointBytes;
       downloadsInParallel.delete(entry.id);
       persist();
@@ -333,32 +421,56 @@ function createDownloads(session, {
     function pause() {
       if (state.publishing) return;
       state.paused = true;
+      waiting?.abort();
+      waiting = null;
       state.cancelledAttempt = state.controller;
       state.controller?.abort();
       entry.state = 'paused';
       entry.canResume = true;
+      persist();
       changed(true);
     }
 
+    function retry(error) {
+      if (waiting || closed || state.paused || entry.terminal) return;
+      if (error?.retryAfter > 0) entry.retryAt = retryAt = Date.now() + error.retryAfter;
+      const wait = waiting = new AbortController();
+      const backoff = error ? Math.min(1000 * 2 ** Math.min(failures++, 5), reconnectLimit) : 0;
+      entry.state = reconnect.online ? 'retrying' : 'offline';
+      entry.canResume = false;
+      changed(true);
+      reconnect.wait(wait.signal, backoff, retryAt).then(() => {
+        if (waiting !== wait) return;
+        waiting = null;
+        run();
+      }, () => {});
+    }
+
     function run() {
-      if (closed || state.paused || state.running || entry.terminal) return;
+      if (closed || state.paused || state.running || waiting || entry.terminal) return;
+      if (!reconnect.online || retryAt > Date.now()) return retry();
       const controller = new AbortController();
       state.controller = controller;
+      state.disconnected = false;
       entry.state = 'progressing';
       entry.canResume = false;
       state.running = transfer(controller).then(async () => {
-        if (closed || controller.signal.aborted || entry.terminal) return;
+        if (closed || entry.terminal) return;
+        if (controller.signal.aborted) {
+          if (state.disconnected && controller !== state.cancelledAttempt) state.nextRetry = null;
+          return;
+        }
         state.publishing = true;
         entry.state = 'saving';
         changed(true);
+        entry.received = candidate.size;
         try {
-          await publish(file, entry, originalName);
+          await publish(file, entry, originalName, identity);
         } catch {
           finish('folder-error');
           fallback?.cancel();
           return;
         }
-        entry.received = candidate.size;
         finish('completed');
         fallback?.cancel();
       }).catch((error) => {
@@ -369,17 +481,15 @@ function createDownloads(session, {
           return;
         }
         const permanent = error instanceof ChangedDownload || error instanceof UnavailableDownload;
-        if (!permanent && entry.received > 0) {
-          state.paused = true;
-          entry.state = 'interrupted';
-          entry.canResume = true;
-          fallback?.cancel();
-          persist();
-          changed(true);
+        if (!permanent && (state.disconnected || !reconnect.online || entry.received > 0 || !fallback || error.retryAfter)) {
+          // Keep the same verified offsets across long outages, including sleep.
+          if (entry.received > 0) fallback?.cancel();
+          state.nextRetry = state.disconnected ? null : error;
         } else if (fallback && !fallback.done()) {
           downloadsInParallel.delete(entry.id);
           delete entry.connections;
           delete entry.resume;
+          delete entry.retryAt;
           delete entry.checkpointBytes;
           fallback.start();
           persist();
@@ -392,12 +502,18 @@ function createDownloads(session, {
         state.running = null;
         cleanWhenIdle();
         if (controller === state.cancelledAttempt && !state.paused) run();
+        else if (Object.hasOwn(state, 'nextRetry')) {
+          const error = state.nextRetry;
+          delete state.nextRetry;
+          retry(error);
+        }
       });
       changed(true);
     }
 
     function cancel() {
       if (state.publishing) return;
+      waiting?.abort();
       state.controller?.abort();
       finish('cancelled');
       fallback?.cancel();
@@ -408,34 +524,33 @@ function createDownloads(session, {
       pause,
       resume() {
         state.paused = false;
+        if (entry.checkpointBytes) entry.received = Math.max(entry.received, entry.checkpointBytes);
         run();
+        persist();
       },
       cancel,
+      network(online) {
+        if (state.paused || state.publishing || entry.terminal) return;
+        if (!online && state.running) {
+          state.disconnected = true;
+          state.controller.abort();
+        }
+        if (!online || entry.state === 'offline') {
+          entry.state = online ? 'retrying' : 'offline';
+          changed(true);
+        }
+      },
       suspend() {
         if (state.publishing) return;
         if (entry.resume) {
-          pause();
+          waiting?.abort();
+          state.controller?.abort();
           entry.received = entry.checkpointBytes;
           fallback?.cancel();
         } else cancel();
       },
     });
     return state;
-  }
-
-  for (const entry of entries.values()) {
-    if (resumable(entry)) {
-      entry.state = 'paused';
-      entry.terminal = false;
-      entry.canResume = true;
-      entry.received = entry.checkpointBytes || entry.received;
-      registerParallel(entry, entry.resume);
-    } else {
-      if (entry.staged) clearStage(entry);
-      delete entry.staged;
-      delete entry.resume;
-      delete entry.checkpointBytes;
-    }
   }
 
   function onDownload(event, item, contents) {
@@ -490,6 +605,12 @@ function createDownloads(session, {
 
     const controls = {
       stopRetry,
+      network(online) {
+        if (closed || nativeDone || parallel || manuallyPaused || item.getState() !== 'interrupted') return;
+        stopRetry();
+        read('interrupted', online);
+        changed(true);
+      },
       pause() {
         manuallyPaused = true;
         stopRetry();
@@ -534,14 +655,14 @@ function createDownloads(session, {
       changed(true);
     }
 
-    function read(state = item.getState()) {
+    function read(state = item.getState(), wake = false) {
       entry.received = item.getReceivedBytes();
       entry.total = item.getTotalBytes();
       if (entry.received < retryProgress || entry.received - retryProgress >= retryProgressBytes) {
         nativeRetries = 0;
         retryProgress = entry.received;
       }
-      const paused = manuallyPaused || item.isPaused();
+      const paused = manuallyPaused || (state !== 'interrupted' && item.isPaused());
       entry.state = paused ? 'paused' : state;
       entry.canResume = item.canResume();
       if (state !== 'interrupted' || paused || !entry.canResume) {
@@ -551,21 +672,22 @@ function createDownloads(session, {
       // A native Resume without server validators can discard a partially downloaded file.
       const safeToResume = !entry.received || (/^"[^"]*"$/.test(item.getETag()) &&
         Number.isFinite(Date.parse(item.getLastModifiedTime())));
-      if (!safeToResume || (!retryTimer && nativeRetries >= 5)) return;
-      entry.state = 'retrying';
+      if (!safeToResume) return;
+      entry.state = reconnect.online ? 'retrying' : 'offline';
       entry.canResume = false;
+      if (!reconnect.online) return stopRetry();
       if (retryTimer) return;
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         if (closed || nativeDone || parallel || manuallyPaused) return;
-        if (item.getState() === 'interrupted' && item.canResume() && !item.isPaused()) {
+        if (item.getState() === 'interrupted' && item.canResume()) {
           nativeRetries += 1;
           item.resume();
         }
         if (nativeDone) return;
         read();
         changed(true);
-      }, 1000 * 2 ** nativeRetries);
+      }, wake ? 0 : Math.min(1000 * 2 ** Math.min(nativeRetries, 5), reconnectLimit));
       retryTimer.unref();
     }
 
@@ -619,14 +741,13 @@ function createDownloads(session, {
     onStart?.(contents, false);
   }
 
-  function startDirect(contents, url, { companion } = {}) {
+  function startDirect(contents, url, { companion, restore } = {}) {
     url = webURL(url);
     if (closed || !url) return;
-    const accelerated = companion === 'master-keyboard' || fullSpeed();
-    const retryLimit = 5;
+    const accelerated = restore ? !restore.rateLimit : companion === 'master-keyboard' || fullSpeed();
     const destination = folder;
-    let name = filename(filenameFromResponse(null, url));
-    const entry = {
+    let name = restore?.name || filename(filenameFromResponse(null, url));
+    const entry = restore || {
       id: randomUUID(), name, file: path.join(destination, name), url, companion,
       rateLimit: accelerated ? undefined : standardRate,
       state: 'connecting', received: 0, total: 0, canResume: false, terminal: false, started: Date.now(),
@@ -635,17 +756,72 @@ function createDownloads(session, {
     const controller = new AbortController();
     let attempt = new AbortController();
     let response;
-    let address;
-    let validator;
+    let address = restore && (webURL(restore.resume.url) || url);
+    let validator = restore?.resume.validator;
+    let identity = restore?.resume.identity;
+    let suspended = false;
+    let handle;
+    let syncing;
+    let disconnected = false;
+    let lastCheckpoint = -Infinity;
+    let restarted = false;
     let timeout;
     let timedOut = false;
     let waitingOnNetwork = false;
     let reconnecting = false;
-    let retryAt = 0;
+    let retryAt = restore?.retryAt || 0;
     let paused;
     let wake;
-    let stage;
+    let stage = restore && stagePath(entry.file, entry.id);
     let nextChunkAt = performance.now();
+
+    function checkpoint(force = false) {
+      if (!directory || !validator || !identity || !entry.received || entry.received >= entry.total ||
+          entry.terminal || !handle || closed || entry.checkpointBytes === entry.received) return;
+      if (!force && performance.now() - lastCheckpoint < checkpointInterval) return;
+      if (syncing) return force ? syncing.then(() => checkpoint(true)) : undefined;
+      const received = entry.received;
+      lastCheckpoint = performance.now();
+      // Store only a prefix that the filesystem has flushed. New writes can
+      // continue while the checkpoint is in flight.
+      syncing = handle.datasync().then(() => {
+        if (entry.terminal || closed) return;
+        entry.resume = { mode: 'direct', size: entry.total, validator, identity, url: address };
+        entry.checkpointBytes = received;
+        persist();
+      }).catch(() => {
+        if (!entry.terminal && !closed) {
+          abortNetwork();
+          finish('folder-error');
+        }
+      }).finally(() => { syncing = undefined; });
+      return syncing;
+    }
+
+    async function backoff(failures, error) {
+      if (error?.retryAfter > 0) entry.retryAt = retryAt = Date.now() + error.retryAfter;
+      const wait = disconnected || !failures ? 0 : Math.min(500 * 2 ** Math.min(failures - 1, 6), reconnectLimit);
+      if (wait > 0 || !reconnect.online || retryAt > Date.now()) {
+        reconnecting = true;
+        if (!paused) {
+          entry.state = reconnect.online ? 'retrying' : 'offline';
+          changed(true);
+        }
+        await checkpoint(true);
+        if (!controller.signal.aborted && entry.retryAt) persist();
+        await reconnect.wait(controller.signal, wait, retryAt);
+      }
+      await waitWhilePaused();
+      while (!reconnect.online || paused) {
+        if (!reconnect.online) await reconnect.wait(controller.signal, 0);
+        await waitWhilePaused();
+      }
+      disconnected = false;
+      retryAt = 0;
+      delete entry.retryAt;
+      timedOut = false;
+      attempt = new AbortController();
+    }
 
     function armTimeout() {
       clearTimeout(timeout);
@@ -680,20 +856,25 @@ function createDownloads(session, {
     }
 
     function finish(state) {
-      if (entry.terminal) return;
+      if (entry.terminal || suspended) return;
       entry.state = state;
       entry.terminal = true;
       entry.canResume = false;
+      delete entry.resume;
+      delete entry.retryAt;
+      delete entry.checkpointBytes;
       downloadsInParallel.delete(entry.id);
       persist();
       changed(true);
     }
 
-    function pauseDirect(state) {
+    function pauseDirect() {
       clearTimeout(timeout);
       paused ??= new Promise((resolve) => { wake = resolve; });
-      entry.state = state;
+      entry.state = 'paused';
       entry.canResume = true;
+      checkpoint(true);
+      persist();
       changed(true);
     }
 
@@ -704,23 +885,53 @@ function createDownloads(session, {
         finish('cancelled');
       },
       pause() {
-        if (entry.state !== 'progressing' && entry.state !== 'retrying') return;
-        pauseDirect('paused');
+        if (!recoverable.has(entry.state)) return;
+        pauseDirect();
       },
       resume() {
         if (!paused) return;
         paused = undefined;
-        entry.state = reconnecting ? 'retrying' : 'progressing';
+        entry.state = !reconnect.online ? 'offline' : reconnecting ? 'retrying' : 'progressing';
         entry.canResume = false;
         armTimeout();
         wake();
         wake = undefined;
+        persist();
         changed(true);
+      },
+      network(online) {
+        if (entry.terminal || entry.state === 'saving' || paused) return;
+        if (!online && (!response || validator) && !(entry.total && entry.received >= entry.total)) {
+          disconnected = true;
+          entry.state = 'offline';
+          attempt.abort();
+          checkpoint(true);
+          changed(true);
+        } else if (online && entry.state === 'offline') {
+          entry.state = 'retrying';
+          changed(true);
+        }
+      },
+      suspend() {
+        if (entry.state === 'saving') return;
+        // close() runs synchronously at app shutdown. Do not advertise bytes
+        // that were written after the last successful flush.
+        if (validator && identity && handle && handle.fd >= 0 && directory &&
+            entry.received > (entry.checkpointBytes || 0) && entry.received < entry.total) {
+          try {
+            fs.fdatasyncSync(handle.fd);
+            entry.resume = { mode: 'direct', size: entry.total, validator, identity, url: address };
+            entry.checkpointBytes = entry.received;
+          } catch {}
+        }
+        if (!entry.resume) return controls.cancel();
+        suspended = true;
+        abortNetwork();
       },
     };
 
     function cleanup() {
-      if (!entry.staged) return;
+      if (!entry.staged || suspended) return;
       clearStage(entry);
       delete entry.staged;
       persist();
@@ -729,47 +940,53 @@ function createDownloads(session, {
     async function resumeResponse() {
       const start = entry.received;
       const end = entry.total - 1;
-      const restart = !response;
+      const restart = !start;
       const options = restart ? { restart: true } : { range: { start, end, validator } };
       const { response: resumed } = await waitForNetwork(() =>
         requestDownload(session, address, attempt.signal, options));
       const { headers, statusCode } = resumed;
-      if (unavailableStatus(statusCode)) throw new UnavailableDownload('The file link is no longer available');
-      if (statusCode !== 206 && ![200, 412, 416].includes(statusCode)) {
-        const error = new Error('The range request failed');
-        const retryAfter = headers['retry-after'];
-        if ([429, 503].includes(statusCode) && retryAfter) {
-          const now = Date.now();
-          const wait = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - now;
-          if (Number.isFinite(wait) && wait > 0) {
-            retryAt = now + wait;
-            error.deferRetry = wait > 60_000;
-          }
-        }
-        throw error;
-      }
-      const matches = restart
-        ? statusCode === 200 && !headers['content-range'] && headers['content-length'] === String(entry.total)
-        : statusCode === 206 && headers['content-range'] === `bytes ${start}-${end}/${entry.total}`;
+      if (![200, 206, 412, 416].includes(statusCode)) throw responseError(statusCode, headers);
+      // Accept a complete response once if ranges are unsupported, but never append it.
+      const full = statusCode === 200 && (restart || !restarted) && !headers['content-range'] &&
+        headers['content-length'] === String(entry.total);
+      const matches = full || (!restart && statusCode === 206 && headers['content-range'] === `bytes ${start}-${end}/${entry.total}`);
       if (!matches ||
           headers[validator.header] !== validator.value ||
           (headers['content-encoding'] && headers['content-encoding'].toLowerCase() !== 'identity') ||
-          (headers['content-length'] !== undefined && headers['content-length'] !== String(entry.total - start))) {
+          (!full && headers['content-length'] !== undefined && headers['content-length'] !== String(entry.total - start))) {
         throw new ChangedDownload('The server did not return the same file range');
+      }
+      if (full && start) {
+        await syncing;
+        controller.signal.throwIfAborted();
+        restarted = true;
+        entry.received = 0;
+        delete entry.resume;
+        delete entry.checkpointBytes;
+        lastCheckpoint = -Infinity;
+        persist();
       }
       return resumed;
     }
 
     async function consume() {
       downloadsInParallel.set(entry.id, controls);
-      entry.state = 'progressing';
-      entry.received = 0;
-      changed(true);
+      if (!restore) {
+        if (!paused) entry.state = 'progressing';
+        entry.received = 0;
+        changed(true);
+      }
       const source = path.join(stage, 'native');
-      let handle;
       try {
-        handle = await files.open(source, 'wx', 0o600);
+        const flags = fs.constants.O_NOFOLLOW | fs.constants.O_WRONLY |
+          (restore ? 0 : fs.constants.O_CREAT | fs.constants.O_EXCL);
+        handle = await files.open(source, flags, 0o600);
+        const info = await handle.stat({ bigint: true });
+        if (!info.isFile() || info.nlink !== 1n || (restore && (fileIdentity(info) !== identity ||
+            info.size < entry.received || info.size > entry.total))) throw new Error('Staged download changed');
+        identity = fileIdentity(info);
       } catch {
+        await handle?.close().catch(() => {});
         abortNetwork();
         finish('folder-error');
         cleanup();
@@ -777,23 +994,14 @@ function createDownloads(session, {
       }
       let failure;
       try {
-        let lastProgress = entry.received;
-        for (let retries = 0; ; retries++) {
+        let retries = 0;
+        let previousError;
+        while (true) {
+          const before = entry.received;
           try {
             await waitWhilePaused();
-            if (retries) {
-              const backoff = Math.min(500 * 2 ** (retries - 1), 4000);
-              const until = Math.max(Date.now() + backoff, retryAt);
-              let remaining;
-              while ((remaining = until - Date.now()) > 0) {
-                await delay(Math.min(remaining, 60_000), undefined, { signal: controller.signal });
-              }
-              await waitWhilePaused();
-            }
             if (retries || !response) {
-              timedOut = false;
-              retryAt = 0;
-              attempt = new AbortController();
+              await backoff(retries, previousError);
               response = await resumeResponse();
               reconnecting = false;
               if (!paused) {
@@ -804,6 +1012,9 @@ function createDownloads(session, {
             const chunks = response[Symbol.asyncIterator]();
             while (true) {
               await waitWhilePaused();
+              // A disconnect may have aborted the stream during the last disk
+              // write. The declared body is complete, so no socket read remains.
+              if (disconnected && entry.total > 0 && entry.received === entry.total) break;
               const { value: chunk, done } = await waitForNetwork(() => chunks.next());
               attempt.signal.throwIfAborted();
               if (done) break;
@@ -820,11 +1031,12 @@ function createDownloads(session, {
               }
               let written = 0;
               while (written < chunk.byteLength) {
-                const result = await handle.write(chunk, written, chunk.byteLength - written);
+                const result = await handle.write(chunk, written, chunk.byteLength - written, entry.received + written);
                 if (!result.bytesWritten) throw Object.assign(new Error('Could not save file'), { code: 'EIO' });
                 written += result.bytesWritten;
               }
               entry.received += chunk.byteLength;
+              checkpoint();
               changed();
             }
             await waitWhilePaused();
@@ -833,39 +1045,36 @@ function createDownloads(session, {
           } catch (error) {
             attempt.abort();
             if (controller.signal.aborted) break;
-            if (entry.received - lastProgress >= retryProgressBytes) {
-              lastProgress = entry.received;
-              retries = 0;
-            }
-            const manualResume = retries >= retryLimit || error.deferRetry;
+            if (entry.received > before) retries = 0;
             if (error instanceof ChangedDownload) failure = 'download-changed';
             else if (error instanceof UnavailableDownload) failure = 'download-access';
             else if (['EACCES', 'EDQUOT', 'EFBIG', 'EIO', 'ENOSPC', 'EPERM', 'EROFS'].includes(error.code)) failure = 'folder-error';
-            else if (!validator || entry.received >= entry.total || (manualResume && !entry.received)) {
+            else if (!validator || entry.received >= entry.total || error.retryable === false ||
+                (!entry.received && retries >= 8 && !error.retryAfter)) {
               failure = timedOut ? 'download-timeout' : 'download-network';
             }
             if (failure) break;
             reconnecting = true;
-            if (manualResume) {
-              retries = 0;
-              if (!paused) pauseDirect('interrupted');
-            } else if (!paused) {
-              entry.state = 'retrying';
-              changed(true);
-            }
+            previousError = error;
+            retries++;
           }
         }
       } finally {
         stopWaiting();
+        await syncing;
+        if (!suspended && !entry.terminal && !failure) {
+          try { await handle.datasync(); } catch { failure = 'folder-error'; }
+        }
         try { await handle.close(); } catch { failure ??= 'folder-error'; }
       }
+      if (suspended) return;
       if (!entry.terminal) {
         if (failure) finish(failure);
         else {
           entry.state = 'saving';
           changed(true);
           try {
-            await publish(source, entry, name);
+            await publish(source, entry, name, identity);
             finish('completed');
           } catch {
             finish('folder-error');
@@ -875,24 +1084,45 @@ function createDownloads(session, {
       cleanup();
     }
 
+    if (restore) {
+      reconnecting = true;
+      downloadsInParallel.set(entry.id, controls);
+      if (!restore.autoResume) {
+        paused = new Promise((resolve) => { wake = resolve; });
+      }
+      void consume().catch(fail);
+      return;
+    }
     downloadsInParallel.set(entry.id, controls);
     persist();
     changed(true);
     onStart?.(contents, true);
     void (async () => {
-      const result = await waitForNetwork(() => requestDownload(session, url, attempt.signal));
-      response = result.response;
-      if (entry.terminal) {
-        abortNetwork();
-        return;
+      let previousError;
+      for (let failures = 0; ; failures++) {
+        if (failures || !reconnect.online) await backoff(failures, previousError);
+        try {
+          const result = await waitForNetwork(() => requestDownload(session, url, attempt.signal));
+          response = result.response;
+          if (entry.terminal) return;
+          if (response.statusCode < 200 || response.statusCode >= 300 || response.statusCode === 206 ||
+              response.headers['content-range']) throw responseError(response.statusCode, response.headers);
+          address = result.address;
+          reconnecting = false;
+          break;
+        } catch (error) {
+          attempt.abort();
+          response = undefined;
+          if (entry.terminal) return;
+          if (error instanceof UnavailableDownload || error instanceof ChangedDownload || error.retryable === false ||
+              (failures >= 6 && !disconnected && !error.retryAfter)) {
+            finish(error instanceof UnavailableDownload ? 'download-access' :
+              timedOut ? 'download-timeout' : 'download-network');
+            return;
+          }
+          previousError = error;
+        }
       }
-      if (response.statusCode < 200 || response.statusCode >= 300 || response.statusCode === 206 ||
-          response.headers['content-range']) {
-        abortNetwork();
-        finish(unavailableStatus(response.statusCode) ? 'download-access' : 'download-network');
-        return;
-      }
-      address = result.address;
       const headers = response.headers;
       name = filename(filenameFromResponse(headers['content-disposition'], address));
       try {
@@ -915,10 +1145,12 @@ function createDownloads(session, {
       const validEncoding = !headers['content-encoding'] || headers['content-encoding'].toLowerCase() === 'identity';
       const size = /^\d+$/.test(headers['content-length'] || '') ? Number(headers['content-length']) : 0;
       entry.total = validEncoding && Number.isSafeInteger(size) && size >= 0 ? size : 0;
-      if (response.statusCode === 200 && entry.total > 0 && headers['accept-ranges']?.toLowerCase() !== 'none') {
+      if (response.statusCode === 200 && entry.total > 0) {
         validator = strongValidator(headers.etag, headers['last-modified'], headers.date);
       }
-      if (accelerated && entry.total >= minimumSize && validator && downloadsInParallel.size <= 2) {
+      await waitWhilePaused();
+      if (accelerated && entry.total >= minimumSize && validator && headers['accept-ranges']?.toLowerCase() !== 'none' &&
+          downloadsInParallel.size <= 2) {
         registerParallel(entry, { url: address, size: entry.total, validator }, {
           done: () => controller.signal.aborted,
           cancel: abortNetwork,
@@ -1026,8 +1258,39 @@ function createDownloads(session, {
     });
   }
 
+  // Resume only transfers that were active when the regular window closed.
+  // Never replay a website POST, a Drive confirmation or a private session.
+  for (const entry of entries.values()) {
+    if (!Number.isSafeInteger(entry.retryAt) || entry.retryAt <= Date.now()) delete entry.retryAt;
+    if (resumable(entry)) {
+      entry.state = entry.autoResume ? 'retrying' : 'paused';
+      entry.terminal = false;
+      entry.canResume = !entry.autoResume;
+      entry.received = entry.checkpointBytes;
+      if (entry.resume.mode === 'direct') startDirect(null, entry.url, { restore: entry });
+      else {
+        registerParallel(entry, entry.resume);
+        if (entry.autoResume) setImmediate(() => {
+          if (!closed && entry.state !== 'paused') downloadsInParallel.get(entry.id)?.resume();
+        });
+      }
+    } else {
+      if (entry.staged) clearStage(entry);
+      delete entry.staged;
+      delete entry.resume;
+      delete entry.checkpointBytes;
+    }
+    delete entry.autoResume;
+  }
+
   session.on('will-download', onDownload);
   return {
+    network(online) {
+      if (closed) return;
+      reconnect.network(online);
+      for (const transfer of downloadsInParallel.values()) transfer.network?.(online);
+      for (const native of items.values()) native.network(online);
+    },
     list: () => [...entries.values()].sort((a, b) => b.started - a.started),
     folder: () => folder,
     setFolder(next) {
@@ -1105,13 +1368,14 @@ function createDownloads(session, {
       return saved ? 'file-deleted' : 'delete-history-error';
     },
     command(action, id) {
+      if (!['pause', 'resume', 'cancel'].includes(action)) return;
       const transfer = downloadsInParallel.get(id);
       if (transfer) {
         transfer[action]?.();
         return;
       }
       const native = items.get(id);
-      if (['pause', 'resume', 'cancel'].includes(action)) native?.[action]();
+      native?.[action]();
     },
     entry: (id) => entries.get(id),
     close() {

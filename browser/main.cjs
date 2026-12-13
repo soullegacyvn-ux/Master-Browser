@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, protocol, session, shell, dialog, clipboard, powerMonitor, nativeTheme } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, protocol, session, shell, dialog, clipboard, powerMonitor, nativeTheme, net } = require('electron');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -208,7 +208,7 @@ function createWindow() {
   });
   const downloads = createDownloads(browsing, {
     directory: app.getPath('userData'), defaultFolder: downloadFolder, update, youtube, onStart: onDownloadStart,
-    fullSpeed: hasPremium,
+    fullSpeed: hasPremium, online: net.isOnline(),
     progressVisible: () => panel === 'downloads' && !active?.privacy,
   });
   const downloadsFor = (tab = active) => tab?.privacy?.downloads || downloads;
@@ -244,7 +244,7 @@ function createWindow() {
       browser,
       downloads: createDownloads(browser, {
         defaultFolder: downloads.folder(), update, youtube, onStart: onDownloadStart,
-        fullSpeed: hasPremium,
+        fullSpeed: hasPremium, online: net.isOnline(),
         progressVisible: () => panel === 'downloads' && active?.privacy?.browser === browser,
       }),
     };
@@ -1328,6 +1328,10 @@ function createWindow() {
   function onAction(event, name, value) {
     const { sender, senderFrame } = event;
     const fromChrome = sender === chrome;
+    if (fromChrome && name === 'download-network') {
+      if (value === 'online' || value === 'offline') downloadNetwork(value === 'online');
+      return;
+    }
     if (fromChrome && value !== true) {
       action(name, value);
     } else if (senderFrame === sender.mainFrame && window.isFocused() && sender.isFocused() && !keyboardVisible &&
@@ -1876,7 +1880,22 @@ function createWindow() {
   window.on('hide', rememberInputFocus);
   window.on('enter-full-screen', update);
   window.on('leave-full-screen', update);
+  let systemSuspended = false;
+  function downloadNetwork(online) {
+    // A delayed toolbar online event must not wake transfers during OS suspend.
+    if (online && systemSuspended) return;
+    downloads.network(online);
+    for (const privacy of new Set(tabs.map((tab) => tab.privacy).filter(Boolean))) {
+      privacy.downloads.network(online);
+    }
+  }
+  function onSuspend() {
+    systemSuspended = true;
+    downloadNetwork(false);
+  }
   function onResume() {
+    systemSuspended = false;
+    downloadNetwork(net.isOnline());
     resize();
     refreshKeyboard();
     if (active) {
@@ -1885,6 +1904,7 @@ function createWindow() {
     }
     onWindowFocus();
   }
+  powerMonitor.on('suspend', onSuspend);
   powerMonitor.on('resume', onResume);
   window.on('close', () => {
     saveTabs();
@@ -1899,6 +1919,7 @@ function createWindow() {
     stopKeyboardWatch?.();
     steamKeyboard?.close();
     clearInterval(preferencesTimer);
+    powerMonitor.removeListener('suspend', onSuspend);
     powerMonitor.removeListener('resume', onResume);
     controller?.kill();
     clearTimeout(saveTabsTimer);

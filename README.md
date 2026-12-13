@@ -54,7 +54,11 @@ On a supported Drive file page, select **Download file** in the browser toolbar 
 
 Master Browser also clicks the YouTube player’s existing **Skip** button when it is visible and enabled.
 
-Select **Choose folder** to set the destination. In Gaming Mode, use the location field, folder list or shortcuts, then select **Use this folder**. **System picker** opens the platform folder dialog, which is also the default in Desktop Mode. The destination and recent download history are saved on the device. For eligible HTTP(S) files of at least 2 MiB, Master Browser checks byte-range support and downloads up to four segments at once. A segment that loses its connection retries from its last written byte while the other segments continue. Verified segments in regular tabs are checkpointed, and **Resume** continues them after reopening the browser if the file is still the same on the server. Single-connection downloads can also retry when the file server supports a verified byte range.
+Select **Choose folder** to set the destination. In Gaming Mode, use the location field, folder list or shortcuts, then select **Use this folder**. **System picker** opens the platform folder dialog, which is also the default in Desktop Mode. The destination and recent download history are saved on the device. For eligible HTTP(S) files of at least 2 MiB, Premium checks range support and can use four connections.
+
+If the network drops or the device sleeps, the manager automatically retries eligible transfers when the connection returns. A server can ask the browser to wait longer. Normal tabs save verified progress for direct single-stream and parallel transfers. Reopen Master Browser to continue an active download. A file you paused stays paused until you choose **Resume**.
+
+The server must return the same file and support byte ranges to continue from a saved position. A server that sends the entire file may require a restart from zero. If access expires or the file changes, get a new link. Chromium controls website-managed downloads and may require a manual retry. Private tabs do not save recovery data after closing.
 
 ## HEVC playback
 

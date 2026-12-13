@@ -1,8 +1,15 @@
 # Release audit
 
-Master Browser 0.2.43 with Decky plugin 0.1.28.
+Master Browser 0.2.44 with Decky plugin 0.1.29.
 
 ## Checks for this release
+
+- The download manager recovered after ten temporary server errors. Direct and parallel transfers resumed after a network outage and after reopening the browser. A user pause survived reconnect and reopening. Tests also covered expired or changed responses, private-tab cleanup and rate limiting.
+- A regression test disconnects the network while the last block is being written. The browser finishes the disk flush and checks the staged file before publishing a complete response.
+- An early sleep and network simulation reported one byte mismatch. Four repeat runs, a separate SHA-256 check and 14 random transfers with three interruptions each passed. The original mismatch remains unexplained. A later run timed out waiting for the sleep indicator. An instrumented rerun recorded a pause command. The test now supplies an idle controller to isolate it from host input. The regression test in `tests/download-events.cjs` checks the resumed byte offsets and SHA-256 digest using the browser toolbar and simulated power events. It also checks that a delayed online notification cannot wake transfers before the OS resumes.
+- Isolated Chromium tested focused text fields, web components, simple editable text and hidden or sensitive fields for Typing Preview. The tests use simulated input and power events on Bazzite. Physical sleep, roaming between networks and SteamOS hardware still need field coverage.
+
+## Previous release checks
 
 - Isolated Electron tests on Bazzite covered interrupted and resumed downloads. An 8 MiB single stream recovered automatically from six successive disconnections with progress and matched the original bytes. The four-part downloader released its spare direct connection after validating all four ranges. Tests covered unsupported ranges, a later return to a full transfer, and rejection of changed file identifiers.
 - Closing the last private tab with an unfinished download offered a choice with **Keep tab open** focused by default. Canceling a private transfer cleaned up temporary data, including a paused Chromium download.

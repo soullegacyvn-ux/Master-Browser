@@ -184,40 +184,86 @@ function editable(element) {
         ['text', 'email', 'password', 'url', 'search', 'tel', 'number'].includes(element.type)));
 }
 
-function privatePreviewField(field) {
+function privatePreviewField(field, checkLabels = false) {
   const autocomplete = /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[\w-]+|transaction-(?:amount|currency)|webauthn)(?=\s|$)/i;
-  const sensitive = /password|passcode|passphrase|(?:^|[\W_])(?:otp|pin|cvv|cvc|csc|iban)(?:[\W_]|$)|one[\W_]*time|(?:verification|security)[\W_]*code|payment|credit[\W_]*card|card[\W_]*(?:number|holder|expiry|expiration|code)|mật khẩu|mã xác minh|contraseña|mot de passe|kennwort/i;
+  const sensitive = /pass[\s_-]*(?:w(?:or)?d|code|phrase)|(?:^|[^a-z])(?:otp|pin|cvv|cvc|csc|iban)(?:[^a-z]|$)|one[\W_]*time|(?:verification|security|auth)[\W_]*code|payment|credit[\W_]*card|card[\W_]*(?:number|holder|expiry|expiration|code)|access[\W_]*token|api[\W_]*key|mật khẩu|mã xác (?:minh|thực)|contraseña|mot de passe|kennwort/i;
+  const privateHint = (value) => value.length > 2048 || sensitive.test(value
+    .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2'));
+  if (field.type === 'password' || ['numeric', 'decimal'].includes(field.inputMode) ||
+      autocomplete.test(field.getAttribute('autocomplete') || '')) return true;
   const meta = ['name', 'id', 'aria-label', 'placeholder', 'title']
-    .map((name) => field.getAttribute(name) || '').join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
-  return field.type === 'password' || ['numeric', 'decimal'].includes(field.inputMode) ||
-    autocomplete.test(field.getAttribute('autocomplete') || '') || sensitive.test(meta);
+    .map((name) => field.getAttribute(name) || '').join(' ');
+  if (privateHint(meta) || (field.shadowRoot && privateHint(field.localName))) return true;
+  if (!checkLabels) return false;
+  const labels = field.labels;
+  for (let index = 0; index < 8 && labels?.[index]; index++) {
+    if (privateHint(labels[index].textContent)) return true;
+  }
+  const labelledBy = field.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const root = field.getRootNode();
+    for (const id of labelledBy.slice(0, 256).split(/\s+/, 8)) {
+      const label = id && root.getElementById(id);
+      if (label && label !== field && privateHint(label.textContent)) return true;
+      if (root !== document && id && privateHint(document.getElementById(id)?.textContent || '')) return true;
+    }
+  }
+  return false;
 }
 
 function previewTyping() {
   if (!document.hasFocus() || document.visibilityState !== 'visible') return null;
-  const field = focusedElement();
-  if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) ||
-      !field.isConnected || !editable(field) || field.matches(':disabled') ||
-      field.closest('[inert], [hidden], [aria-hidden="true"]') || !field.getClientRects().length) return null;
+  const blocked = (element) => {
+    if (!element.isConnected || element.inputMode === 'none' ||
+        element.closest(':disabled, [inert], [hidden], [aria-hidden="true" i], [aria-readonly="true" i], [aria-disabled="true" i]') ||
+        privatePreviewField(element, true)) return true;
+    const form = !chrome && (element.form || element.closest('form'));
+    if (form) {
+      const controls = form.elements;
+      if (!(controls instanceof HTMLFormControlsCollection) || controls.length > 128) return true;
+      for (const control of controls) {
+        if (control !== element && privatePreviewField(control)) return true;
+      }
+    }
+    return false;
+  };
+  // A web component can identify a PIN or login field on its host alone.
+  let field = document.activeElement;
+  for (let depth = 0; field?.shadowRoot?.activeElement; depth++) {
+    if (depth >= 8 || blocked(field)) return null;
+    field = field.shadowRoot.activeElement;
+  }
+  const native = field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement;
+  if (!editable(field) || (!native && (!field.isContentEditable || !field.hasAttribute('contenteditable')))) return null;
   if (field instanceof HTMLInputElement && !['text', 'search', 'email', 'url', 'tel'].includes(field.type)) return null;
-  if (chrome && (field.id !== 'address' || field !== document.getElementById('address'))) return null;
-  if (privatePreviewField(field)) return null;
-  const sensitiveLabel = /pass[\s_-]*(?:word|code)|(?:verification|security|auth)[\s_-]*code|(?:^|[^a-z])(?:otp|pin|cvv|cvc|csc)(?:[^a-z]|$)|mật khẩu|mã xác minh/i;
-  for (let index = 0; index < 8 && field.labels?.[index]; index++) {
-    if (sensitiveLabel.test(field.labels[index].textContent.slice(0, 256))) return null;
-  }
-  for (const id of (field.getAttribute('aria-labelledby') || '').slice(0, 256).split(/\s+/, 8)) {
-    const label = id && document.getElementById(id);
-    if (label && label !== field && sensitiveLabel.test(label.textContent.slice(0, 256))) return null;
-  }
-  if (!chrome && field.form && (field.form.elements.length > 128 ||
-      Array.from(field.form.elements).some(privatePreviewField))) return null;
+  if (chrome && (!native || field.id !== 'address' || field !== document.getElementById('address'))) return null;
+  if (blocked(field)) return null;
+  const box = field.getBoundingClientRect();
+  if (!box.width || !box.height || box.right <= 0 || box.bottom <= 0 ||
+      box.left >= innerWidth || box.top >= innerHeight) return null;
   const style = getComputedStyle(field);
   if ((style.webkitTextSecurity && style.webkitTextSecurity !== 'none') ||
       style.visibility !== 'visible' || Number(style.opacity) === 0 ||
       (field.checkVisibility && !field.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))) return null;
 
-  const text = field.value;
+  let text, anchor, caret;
+  if (native) {
+    text = field.value;
+    const leading = field.selectionStart ?? text.length;
+    const trailing = field.selectionEnd ?? leading;
+    const backward = field.selectionDirection === 'backward';
+    caret = backward ? leading : trailing;
+    anchor = backward ? trailing : leading;
+  } else {
+    // Do not crawl a rich editor or include hidden descendants or a selection outside it.
+    const child = field.firstChild;
+    if (child?.nodeType !== Node.TEXT_NODE || field.lastChild !== child) return null;
+    const selection = document.getSelection();
+    if (selection?.anchorNode !== child || selection.focusNode !== child) return null;
+    text = child.data;
+    anchor = selection.anchorOffset;
+    caret = selection.focusOffset;
+  }
   if (chrome) {
     try {
       const address = new URL(text);
@@ -230,11 +276,6 @@ function previewTyping() {
       // A plain search term has no URL components.
     }
   }
-  const leading = field.selectionStart ?? text.length;
-  const trailing = field.selectionEnd ?? leading;
-  const backward = field.selectionDirection === 'backward';
-  const caret = backward ? leading : trailing;
-  const anchor = backward ? trailing : leading;
   let start = Math.max(0, Math.min(caret - 200, text.length - 400));
   let end = Math.min(text.length, start + 400);
   const lowSurrogate = (offset) => {

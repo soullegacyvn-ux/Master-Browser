@@ -26,6 +26,12 @@ let currentLanguage = 'en';
 let clearSiteOrigin;
 let deleteDownloadId;
 
+// Only the local toolbar reports connection changes to the download manager.
+for (const event of ['offline', 'online']) {
+  window.addEventListener(event, () => window.deck.action('download-network', event));
+}
+if (!navigator.onLine) window.deck.action('download-network', 'offline');
+
 const translations = {
   en: {
     toolbar: 'Browser tools', toolbarPosition: 'Toolbar position', toolbarTop: 'Top', toolbarBottom: 'Bottom', appearance: 'Appearance', privacy: 'Privacy', media: 'Video',
@@ -105,7 +111,7 @@ const translations = {
     'delete-file-changed': 'This file has changed since it was downloaded. Check it in its folder.',
     'delete-history-error': 'The file was deleted, but the download history could not be updated.',
     connections: '{count} connections', showFile: 'Show in folder', progressing: 'Downloading',
-    retrying: 'Reconnecting…', paused: 'Paused', completed: 'Complete',
+    offline: 'Waiting for network…', retrying: 'Reconnecting…', paused: 'Paused', completed: 'Complete',
     connecting: 'Connecting…', saving: 'Saving…',
     cancelled: 'Cancelled', interrupted: 'Interrupted', 'folder-error': 'Could not save to this folder',
     'download-timeout': 'The download timed out. Try again.',
@@ -192,7 +198,7 @@ const translations = {
     'delete-file-changed': 'Tệp đã thay đổi từ lúc tải. Hãy kiểm tra trong thư mục lưu.',
     'delete-history-error': 'Đã xóa tệp nhưng không thể cập nhật lịch sử tải xuống.',
     connections: '{count} luồng', showFile: 'Mở thư mục', progressing: 'Đang tải',
-    retrying: 'Đang kết nối lại…', paused: 'Đã tạm dừng', completed: 'Hoàn tất',
+    offline: 'Đang chờ kết nối mạng…', retrying: 'Đang kết nối lại…', paused: 'Đã tạm dừng', completed: 'Hoàn tất',
     connecting: 'Đang kết nối…', saving: 'Đang lưu…',
     cancelled: 'Đã hủy', interrupted: 'Gián đoạn', 'folder-error': 'Không thể lưu vào thư mục này',
     'download-timeout': 'Quá thời gian tải. Hãy thử lại.',
@@ -746,7 +752,7 @@ function renderPanel() {
       const [progress, connections, percentage] = summary.children;
       title.textContent = entry.name || copy.driveFile;
       title.title = entry.file || title.textContent;
-      const showSize = ['progressing', 'retrying', 'paused', 'interrupted', 'saving', 'completed'].includes(entry.state);
+      const showSize = ['progressing', 'retrying', 'offline', 'paused', 'interrupted', 'saving', 'completed'].includes(entry.state);
       progress.textContent = (copy[entry.state] || copy.interrupted) + (showSize ? ' · ' + size(entry.received) +
         (entry.total > 0 ? ' / ' + size(entry.total) : '') : '');
       connections.hidden = !(entry.connections > 1);
@@ -784,7 +790,7 @@ function renderPanel() {
         else command('remove', 'removeDownload', 'remove-download-' + entry.id);
       } else if (entry.state !== 'saving') {
         if (entry.state === 'drive-confirm') command('confirm', 'driveConfirmInTab');
-        else if (['progressing', 'retrying'].includes(entry.state) && entry.kind !== 'youtube') command('pause', 'pause');
+        else if (['progressing', 'retrying', 'offline'].includes(entry.state) && entry.kind !== 'youtube') command('pause', 'pause');
         else if (entry.canResume) command('resume', 'resumeDownload');
         command('cancel', 'cancel');
       }

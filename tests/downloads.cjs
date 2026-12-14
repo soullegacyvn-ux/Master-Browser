@@ -5,7 +5,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { app, session } = require('electron');
+const { app, session, BrowserWindow } = require('electron');
 const { createDownloads } = require('../browser/downloads.cjs');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'master-browser-transfers-'));
@@ -42,7 +42,7 @@ const server = http.createServer((req, res) => {
     res.write(data.subarray(0, MiB + 16384));
     setTimeout(() => res.destroy(), 650);
   } else if (req.url === '/private' || (!interval && test.full === 1 &&
-      (req.url === '/parallel' || req.url.startsWith('/late')))) {
+      (req.url === '/parallel' || req.url === '/native-premium' || req.url.startsWith('/late')))) {
     // Keep the original GET open to observe when the client releases it.
     res.on('close', () => { test.released = true; });
     res.write(data.subarray(0, 65536));
@@ -117,6 +117,42 @@ async function exercise(route, expected, fullCount) {
   }
 }
 
+async function checkNativeAccess() {
+  const browser = session.fromPartition('native-access');
+  const window = new BrowserWindow({ show: false, webPreferences: { session: browser, sandbox: true } });
+  const installed = [];
+  const register = browser.webRequest.onHeadersReceived.bind(browser.webRequest);
+  browser.webRequest.onHeadersReceived = (...args) => {
+    installed.push(!!args[0]);
+    return register(...args);
+  };
+  let premium = false;
+  const manager = createDownloads(browser, { defaultFolder: root, fullSpeed: () => premium, update() {} });
+  try {
+    assert.deepEqual(installed, []);
+    for (const route of ['/native-standard', '/native-premium', '/native-signed-out']) {
+      premium = route === '/native-premium';
+      manager.refreshAccess();
+      const url = 'http://127.0.0.1:' + server.address().port + route;
+      const test = { ranges: 0, full: 0 };
+      cases.set(route, test);
+      window.webContents.downloadURL(url);
+      await until(() => manager.list().some(entry => entry.url === url && entry.terminal));
+      const entry = manager.list().find(entry => entry.url === url);
+      assert.equal(entry.state, 'completed');
+      assert.ok(fs.readFileSync(entry.file).equals(bytes));
+      assert.equal(test.ranges, premium ? 5 : 0);
+      assert.equal(test.full, 1);
+    }
+    assert.deepEqual(installed, [true, false]);
+    console.log('PASS native acceleration hook follows Premium access');
+  } finally {
+    manager.close();
+    browser.webRequest.onHeadersReceived = register;
+    window.destroy();
+  }
+}
+
 app.whenReady().then(async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   await exercise('/intermittent', 'completed', 1);
@@ -125,11 +161,14 @@ app.whenReady().then(async () => {
   await exercise('/parallel', 'completed', 1);
   await exercise('/late-fallback', 'completed', 2);
   await exercise('/late-changed', 'download-changed', 2);
+  await checkNativeAccess();
 }).catch(error => {
   console.error(error);
   process.exitCode = 1;
 }).finally(() => {
+  server.closeAllConnections();
   server.close();
-  fs.rmSync(root, { recursive: true, force: true });
+  // Chromium can still flush the test window's profile while it closes.
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   app.exit(process.exitCode || 0);
 });

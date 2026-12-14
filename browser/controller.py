@@ -3,6 +3,8 @@
 import ctypes as c
 import json
 import os
+import select
+import sys
 import time
 
 SDL_INIT_GAMECONTROLLER = 0x2000
@@ -47,15 +49,34 @@ def state(sdl, controller):
     return [buttons, axes]
 
 
-def run():
-    sdl = load_sdl()
-    sdl.SDL_PumpEvents.argtypes = []
+def run(focus_fd=None):
+    sdl = None
     controllers = {}
     last_report = object()
     active = None
     next_scan = 0
+    interval = None  # Block on the focus pipe before first use and while hidden.
     parent = os.getppid()
     while os.getppid() == parent:
+        if focus_fd is not None and select.select([focus_fd], [], [], interval)[0]:
+            commands = os.read(focus_fd, 4096)
+            if not commands:
+                return
+            if not commands.endswith(b"1"):
+                interval = None
+                continue
+            if interval is not None and b"0" not in commands:
+                continue
+            # A quick blur/focus can arrive in a single read. A held button
+            # is the new baseline, never a press carried over from the game.
+            if sdl is not None:
+                print("null", flush=True)
+                last_report = None
+            next_scan = 0
+
+        if sdl is None:
+            sdl = load_sdl()
+            sdl.SDL_PumpEvents.argtypes = []
         sdl.SDL_PumpEvents()
         sdl.SDL_GameControllerUpdate()
         now = time.monotonic()
@@ -89,8 +110,10 @@ def run():
             print(json.dumps(report, separators=(",", ":")), flush=True)
             last_report = report
         # Only discovery needs to run when no controller is attached.
-        time.sleep(0.012 if controllers else 0.1)
+        interval = 0.012 if controllers else 0.1
+        if focus_fd is None:
+            time.sleep(interval)
 
 
 if __name__ == "__main__":
-    run()
+    run(sys.stdin.fileno() if "--watch-focus" in sys.argv else None)

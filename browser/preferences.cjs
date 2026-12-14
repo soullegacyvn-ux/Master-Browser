@@ -31,7 +31,25 @@ function loadPreferences(directory) {
   };
   const legacySettings = Object.fromEntries(Object.keys(options).map((key) => [key, state[key]]));
 
+  let watcher;
+  let dirty = false;
+  let nextCheck = 0;
+  function close() {
+    watcher?.close();
+    watcher = undefined;
+  }
+  try {
+    fs.mkdirSync(settingsDirectory, { mode: 0o700, recursive: true });
+    watcher = fs.watch(settingsDirectory, { persistent: false }, (event, name) => {
+      if (event === 'rename' && name === 'quick-settings') close();
+      if (!name || name.endsWith('.json')) dirty = true;
+    });
+    watcher.once('error', close);
+  } catch { /* Fall back to the regular settings poll on unsupported filesystems. */ }
+
   function refreshSettings() {
+    dirty = false;
+    nextCheck = performance.now() + 30_000;
     const changed = {};
     for (const [key, allowed] of Object.entries(options)) {
       let value;
@@ -48,6 +66,12 @@ function loadPreferences(directory) {
   return {
     read: () => state,
     refreshSettings,
+    close,
+    pollSettings() {
+      // Reconcile missed notifications eventually. Without a watcher, keep the old cadence.
+      if (watcher && !dirty && performance.now() < nextCheck) return false;
+      return refreshSettings();
+    },
     setSetting(key, value) {
       if (!Object.hasOwn(options, key) || !options[key].includes(value)) return false;
       const file = path.join(settingsDirectory, key + '.json');

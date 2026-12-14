@@ -288,9 +288,14 @@ function previewTyping() {
   return { text: text.slice(start, end), anchor: relative(anchor), caret: relative(caret) };
 }
 
+function leaveRequestedField() {
+  ipcRenderer.send('text-field-blur');
+}
+
 function showKeyboard(element = focusedElement(), screenOrigin) {
   if (!document.hasFocus() || document.visibilityState !== 'visible' || !editable(element)) return;
   const rect = element.getBoundingClientRect();
+  element.addEventListener('blur', leaveRequestedField, { once: true });
   ipcRenderer.send('text-field-focus', [
     Math.max(0, rect.x), Math.max(0, rect.y),
     Math.min(rect.right, innerWidth) - Math.max(0, rect.x),
@@ -306,33 +311,37 @@ if (!chrome || process.isMainFrame) {
     const element = focusedElement();
     if (editable(element)) element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
-  let lastGesture = -Infinity;
-  let pointerTarget;
-  let screenOrigin;
+  // Focus can come from navigation, Tab, or the start of a drag. Only a
+  // completed tap should open Steam's keyboard. Controller commands are explicit.
+  let tap;
+  function clearTap() { tap = undefined; }
   window.addEventListener('pointerdown', (event) => {
+    clearTap();
     if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
     const path = event.composedPath();
     const label = path.find((part) => part instanceof HTMLLabelElement);
-    lastGesture = performance.now();
-    pointerTarget = label?.control || path[0];
-    screenOrigin = [event.screenX - event.clientX, event.screenY - event.clientY];
+    const target = label?.control || path[0];
+    if (!editable(target)) return;
+    tap = { target, id: event.pointerId, x: event.clientX, y: event.clientY,
+      origin: [event.screenX - event.clientX, event.screenY - event.clientY] };
   }, true);
-  window.addEventListener('keydown', (event) => {
-    if (!event.isTrusted || event.repeat || event.key !== 'Tab') return;
-    lastGesture = performance.now();
-    pointerTarget = undefined;
-    screenOrigin = undefined;
+  window.addEventListener('pointerup', (event) => {
+    if (!tap || !event.isTrusted) return;
+    if (event.pointerId !== tap.id || Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10) clearTap();
   }, true);
-  window.addEventListener('blur', () => { lastGesture = -Infinity; });
-  for (const type of ['focusin', 'click']) {
-    window.addEventListener(type, (event) => {
-      if (!event.isTrusted || performance.now() - lastGesture >= 450) return;
-      const field = focusedElement();
-      if (field && event.composedPath().includes(field) && (!pointerTarget || field.contains(pointerTarget))) {
-        showKeyboard(field, screenOrigin);
-      }
-    }, true);
-  }
+  window.addEventListener('pointercancel', clearTap, true);
+  window.addEventListener('keydown', clearTap, true);
+  window.addEventListener('contextmenu', clearTap, true);
+  window.addEventListener('blur', clearTap);
+  window.addEventListener('click', (event) => {
+    if (!tap || !event.isTrusted || event.button !== 0) return;
+    const field = focusedElement();
+    // A label forwards its click to its control after the label's own click.
+    if (!editable(field) || !field.contains(tap.target) || !event.composedPath().includes(field)) return;
+    const { origin } = tap;
+    clearTap();
+    showKeyboard(field, origin);
+  }, true);
 }
 
 function watchVideoButton() {

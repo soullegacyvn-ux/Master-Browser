@@ -196,6 +196,7 @@ function createWindow() {
     premiumAccess = access;
     if (changedFiltering) {
       for (const browser of adSessions) configureAdRequests(browser);
+      for (const manager of downloadManagers()) manager.refreshAccess();
     }
     for (const tab of tabs) syncPageControls(tab);
     update();
@@ -298,6 +299,7 @@ function createWindow() {
     const visible = !!state;
     if (visible !== keyboardVisible) {
       keyboardVisible = visible;
+      syncControllerFocus();
       if (visible) dismissPageMenu();
       broadcast();
       if (!visible) restoreInputFocus();
@@ -307,19 +309,31 @@ function createWindow() {
   const stopKeyboardWatch = steamKeyboard?.watchVisibility(refreshKeyboard);
   const preferencesTimer = setInterval(() => {
     refreshPremiumAccess();
-    if (preferences.refreshSettings()) applyPreferences();
+    if (preferences.pollSettings()) applyPreferences();
   }, 500);
   let controller;
+  let controllerActive;
+  function syncControllerFocus() {
+    if (!controller || closing) return;
+    const enabled = !keyboardVisible && window.isVisible() && window.isFocused() && !window.isMinimized();
+    if (enabled === controllerActive) return;
+    controllerActive = enabled;
+    if (!enabled) controllerState = null;
+    if (controller.stdin?.writable) controller.stdin.write(enabled ? '1' : '0');
+  }
   if (process.platform === 'linux') {
-    controller = spawn('/usr/bin/python3', [path.join(__dirname, 'controller.py')], {
-      stdio: ['ignore', 'pipe', 'ignore'],
+    controller = spawn('/usr/bin/python3', [path.join(__dirname, 'controller.py'), '--watch-focus'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
     });
     controller.on('error', () => {});
+    controller.stdin?.on('error', () => {}); // The helper may exit while the window is changing focus.
+    syncControllerFocus();
     controller.on('exit', () => {
       controllerState = null;
-      broadcast();
+      if (!closing) broadcast();
     });
     createInterface({ input: controller.stdout }).on('line', (line) => {
+      if (closing || !controllerActive) return;
       const previous = controllerState?.[0];
       try { controllerState = JSON.parse(line); } catch { return; }
       broadcast();
@@ -388,12 +402,14 @@ function createWindow() {
     const page = active.view.webContents;
     if (!page || page.isDestroyed()) return;
     const url = webURL(page.getURL()) || active.pendingURL || (active.crashed && active.rememberedURL) || '';
-    const { engine, bookmarks } = preferences.read();
+    const { engine, bookmarks, videoButton, toolbarPosition, theme, keyboardArchive } = preferences.read();
+    const installKeyboardInDecky = canInstallKeyboardInDecky();
+    const hasKeyboard = !active.privacy && fs.existsSync(keyboardPlugin);
     const manager = downloadsFor();
     const transfers = manager.list();
     const keyboardTransfers = active.privacy ? [] : transfers.filter(isKeyboardTransfer);
     const savedKeyboard = keyboardTransfers.find((entry) => entry.state === 'completed' && fs.existsSync(entry.file));
-    if (savedKeyboard && preferences.read().keyboardArchive !== savedKeyboard.file) {
+    if (savedKeyboard && keyboardArchive !== savedKeyboard.file) {
       preferences.save({ ...preferences.read(), keyboardArchive: savedKeyboard.file });
     }
     chrome.send('browser-state', {
@@ -402,7 +418,7 @@ function createWindow() {
       premium: !!premiumAccess,
       premiumAccess,
       purchasePending,
-      canManagePremium: canInstallKeyboardInDecky() && fs.existsSync(keyboardPlugin) && !active.privacy,
+      canManagePremium: installKeyboardInDecky && hasKeyboard,
       title: page.getTitle() || active.rememberedTitle || '',
       back: page.navigationHistory.canGoBack(),
       forward: page.navigationHistory.canGoForward(),
@@ -422,13 +438,11 @@ function createWindow() {
       canClearSite: !!webURL(page.getURL()),
       clearingSite,
       keyboardDownloadPending: keyboardDownloadPending || keyboardTransfers.some((entry) => !entry.terminal),
-      showKeyboardDownload: !active.privacy && (canInstallKeyboardInDecky() || !savedKeyboard) && canOfferKeyboard(),
-      installKeyboardInDecky: canInstallKeyboardInDecky(),
+      showKeyboardDownload: !active.privacy && (installKeyboardInDecky || !savedKeyboard) && canOfferKeyboard(hasKeyboard),
+      installKeyboardInDecky,
       blockedPopups: active.blockedPopups,
       blockedRequests: active.blockedRequests,
-      videoButton: preferences.read().videoButton,
-      toolbarPosition: preferences.read().toolbarPosition,
-      theme: preferences.read().theme,
+      videoButton, toolbarPosition, theme,
       steamKeyboardOpen,
       deckyLaunch: deckyLaunch?.wasOpened() === true,
       steamMenu: steamShortcut || deckyLaunch?.wasOpened() === true,
@@ -452,6 +466,10 @@ function createWindow() {
   }
 
   function resetText() {
+    if (textTarget && keyboardVisible && !steamKeyboardOpen) {
+      steamKeyboard?.cancelPending();
+      refreshKeyboard();
+    }
     textTarget = undefined;
     finishTypingPreview(null);
   }
@@ -915,8 +933,9 @@ function createWindow() {
     else downloadsFor().start(page, url);
   }
 
-  function canOfferKeyboard() {
-    return !fs.existsSync(keyboardPlugin) && (canInstallKeyboardInDecky() || !fs.existsSync(preferences.read().keyboardArchive));
+  function canOfferKeyboard(installed = fs.existsSync(keyboardPlugin)) {
+    const { keyboardArchive } = preferences.read();
+    return !installed && (canInstallKeyboardInDecky() || !keyboardArchive || !fs.existsSync(keyboardArchive));
   }
 
   function canInstallKeyboardInDecky() {
@@ -1383,6 +1402,10 @@ function createWindow() {
     const y = fromChrome ? (top ? 1 : bounds.height - 2) : (top ? bounds.y - 1 : bounds.height);
     focusInput(fromChrome ? 'page' : 'chrome');
     target.send('pointer-entry', x, y);
+  }
+
+  function onTextBlur(event) {
+    if (textTarget?.contents === event.sender && textTarget.frame === event.senderFrame) resetText();
   }
 
   function onTextFocus(event, rect, multiline, screenOrigin) {
@@ -1858,10 +1881,14 @@ function createWindow() {
     if (event.senderFrame && event.senderFrame === event.sender.mainFrame) listener(event, ...args);
     else if (channel === 'youtube-ad-filter-access') event.returnValue = false;
   }]);
-  ipcListeners.push(['text-field-focus', onTextFocus], ['typing-preview-result', onTypingPreview]);
+  ipcListeners.push(['text-field-focus', onTextFocus], ['text-field-blur', onTextBlur],
+    ['typing-preview-result', onTypingPreview]);
   for (const [channel, listener] of ipcListeners) ipcMain.on(channel, listener);
   steamKeyboard?.servePreview(readTypingPreview);
   window.on('resize', resize);
+  for (const event of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) {
+    window.on(event, syncControllerFocus);
+  }
   function onWindowFocus() {
     setImmediate(() => {
       if (closing) return;
@@ -1880,14 +1907,14 @@ function createWindow() {
   window.on('hide', rememberInputFocus);
   window.on('enter-full-screen', update);
   window.on('leave-full-screen', update);
+  function downloadManagers() {
+    return new Set([downloads, ...tabs.map(downloadsFor)]);
+  }
   let systemSuspended = false;
   function downloadNetwork(online) {
     // A delayed toolbar online event must not wake transfers during OS suspend.
     if (online && systemSuspended) return;
-    downloads.network(online);
-    for (const privacy of new Set(tabs.map((tab) => tab.privacy).filter(Boolean))) {
-      privacy.downloads.network(online);
-    }
+    for (const manager of downloadManagers()) manager.network(online);
   }
   function onSuspend() {
     systemSuspended = true;
@@ -1919,18 +1946,16 @@ function createWindow() {
     stopKeyboardWatch?.();
     steamKeyboard?.close();
     clearInterval(preferencesTimer);
+    preferences.close();
     powerMonitor.removeListener('suspend', onSuspend);
     powerMonitor.removeListener('resume', onResume);
     controller?.kill();
     clearTimeout(saveTabsTimer);
     clearTimeout(adsUpdateTimer);
     for (const browser of adSessions) browser.webRequest.onBeforeRequest(null);
-    downloads.close();
+    for (const manager of downloadManagers()) manager.close();
     releaseMenuView();
     hevc.dispose?.();
-    for (const privacy of new Set(tabs.map((tab) => tab.privacy).filter(Boolean))) {
-      privacy.downloads.close();
-    }
     for (const tab of tabs) tab.view.webContents?.close();
     chromeReady = false;
     deckyLaunch = undefined;

@@ -1,8 +1,16 @@
 # Release audit
 
-Master Browser 0.2.44 with Decky plugin 0.1.29.
+Master Browser 0.2.45 with Decky plugin 0.1.30.
 
 ## Checks for this release
+
+- A tap on an editable field now sends one keyboard request. The tests cover touch, mouse, labels, web components and editable text. Tab navigation, a drag selection and automatic focus no longer trigger a request. A separate check covers leaving the field while a request is pending.
+- Controller polling pauses when the browser loses focus or the keyboard opens. The tests check that a held button does not trigger a new command on return. Quick settings pick up file changes without rereading four files on every idle poll.
+- A direct download paused before a connection loss resumed at its checkpoint after the user selected Resume. Tests covered 19 recovery scenarios and 96 local transfers interrupted three times each. All 96 files matched their SHA-256 digests. The isolated mismatch described below remains unexplained.
+- Standard mode avoids the download accelerator's response hook. Switching to Premium enabled parallel transfers. Signing out restored single-connection downloads.
+- These checks used simulated input and outages under Bazzite. Physical SteamOS hardware, sleep and roaming still need field testing.
+
+## Checks for 0.2.44
 
 - The download manager recovered after ten temporary server errors. Direct and parallel transfers resumed after a network outage and after reopening the browser. A user pause survived reconnect and reopening. Tests also covered expired or changed responses, private-tab cleanup and rate limiting.
 - A regression test disconnects the network while the last block is being written. The browser finishes the disk flush and checks the staged file before publishing a complete response.

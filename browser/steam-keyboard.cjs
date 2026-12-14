@@ -38,6 +38,14 @@ function createSteamKeyboard(windowId) {
     }
   }
 
+  function cancelPending() {
+    if (!current) return;
+    try {
+      if (JSON.parse(fs.readFileSync(requestPath, 'utf8')).id === current.id) fs.unlinkSync(requestPath);
+    } catch {}
+    current = null;
+  }
+
   function readStatus(file, id) {
     try {
       const status = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -107,7 +115,9 @@ function createSteamKeyboard(windowId) {
       }
     },
     markFocused: () => writeRequest(browserPath, { id: browserId, windowId }),
+    cancelPending,
     close() {
+      cancelPending();
       previewServer?.close();
       try {
         const browser = JSON.parse(fs.readFileSync(browserPath, 'utf8'));
@@ -150,7 +160,8 @@ function createSteamKeyboard(windowId) {
       if (current) {
         const visible = readStatus(statusPath, current.id);
         if (visible === true) return 'open';
-        if (visible === false || Date.now() - current.time >= 800) current = null;
+        if (visible === false) current = null;
+        else if (Date.now() - current.time >= 800) cancelPending();
       }
       if (readStatus(visibilityPath, browserId) === true) return 'open';
       return current ? 'pending' : null;

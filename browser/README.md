@@ -70,7 +70,7 @@ The Decky panel offers settings for the theme, toolbar position, default search 
 
 Select **Steam menu** on the browser toolbar to choose a running game while the browser stays open. Select **Master Browser** in the left menu to return to your tabs.
 
-In Gaming Mode, selecting a text field opens the Steam keyboard through the Decky plugin. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
+In Gaming Mode, tap or click an editable field to open the Steam keyboard through Decky. Tab navigation, page autofocus, and dragging to select text leave it closed. Enable Master Keyboard in Decky to use its Steam keyboard customizations. `Steam + X` also opens the keyboard manually. The standalone desktop browser supports regular hardware keyboard input.
 
 In Gaming Mode, choose **Install Master Keyboard** on the new tab page or in Master Browser's Decky panel to open Decky's installer. The install button reads the stable release and SHA-256 from the Master Keyboard update catalog and checks the GitHub download path before opening Decky’s installer. On the desktop, **Download Master Keyboard** saves the stable release ZIP through Downloads.
 

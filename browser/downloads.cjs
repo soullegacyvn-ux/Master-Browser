@@ -195,6 +195,7 @@ function createDownloads(session, {
   }
   let updateTimer;
   let closed = false;
+  let trackingResponses = false;
   const responses = new Map();
   const driveRequests = new Map();
   const downloadsInParallel = new Map();
@@ -209,32 +210,41 @@ function createDownloads(session, {
     }
   }
 
-  function track(map, key, value) {
-    if (map.size >= 250) map.delete(map.keys().next().value);
-    map.set(key, { ...value, time: Date.now() });
-  }
-
-  function latest(map, key) {
-    const entry = map.get(key);
-    map.delete(key);
-    return Date.now() - entry?.time < 12_000 ? entry : null;
-  }
-
   function responseDetails(details, callback) {
-    if (details.webContentsId && details.statusCode === 200) {
-      const headers = Object.fromEntries(Object.entries(details.responseHeaders || {})
-        .map(([name, values]) => [name.toLowerCase(), values[0]]));
-      if (Number(headers['content-length']) >= minimumSize || /attachment/i.test(headers['content-disposition'] || '')) {
-        track(responses, details.webContentsId + ':' + details.url, {
-          method: details.method, date: headers.date, encoding: headers['content-encoding'],
-          ranges: headers['accept-ranges'],
-        });
+    if (!trackingResponses || !details.webContentsId || details.statusCode !== 200) return callback({});
+    const key = details.webContentsId + ':' + details.url;
+    // A later POST to the same URL must not inherit an earlier GET's range support.
+    responses.delete(key);
+    if (details.method !== 'GET') return callback({});
+    let length, disposition, date, encoding, ranges;
+    for (const name in details.responseHeaders) {
+      switch (name.toLowerCase()) {
+        case 'content-length': length = details.responseHeaders[name][0]; break;
+        case 'content-disposition': disposition = details.responseHeaders[name][0]; break;
+        case 'date': date = details.responseHeaders[name][0]; break;
+        case 'content-encoding': encoding = details.responseHeaders[name][0]; break;
+        case 'accept-ranges': ranges = details.responseHeaders[name][0]; break;
       }
+    }
+    if (Number(length) >= minimumSize || /attachment/i.test(disposition || '')) {
+      if (responses.size >= 250) responses.delete(responses.keys().next().value);
+      responses.set(key, { date, encoding, ranges, time: Date.now() });
     }
     callback({});
   }
 
-  session.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, responseDetails);
+  // Only native download acceleration needs this blocking per-response hook.
+  function refreshAccess() {
+    const enabled = !closed && !!fullSpeed();
+    if (enabled === trackingResponses) return;
+    trackingResponses = enabled;
+    if (enabled) session.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, responseDetails);
+    else {
+      session.webRequest.onHeadersReceived(null);
+      responses.clear();
+    }
+  }
+  refreshAccess();
 
   function persist() {
     if (!file) return true;
@@ -292,13 +302,15 @@ function createDownloads(session, {
   const items = new Map();
 
   function enhancement(item, contents, entry) {
-    const response = latest(responses, contents?.id + ':' + entry.url);
+    const key = contents?.id + ':' + entry.url;
+    const response = responses.get(key);
+    responses.delete(key);
+    if (!response || Date.now() - response.time >= 12_000) return;
     const size = item.getTotalBytes();
     if (!entry.url || !Number.isSafeInteger(size) || size < minimumSize || downloadsInParallel.size >= 2) return;
-    if (response?.method !== 'GET') return;
-    if (response?.ranges?.toLowerCase() === 'none' ||
-        (response?.encoding && response.encoding.toLowerCase() !== 'identity')) return;
-    const validator = strongValidator(item.getETag(), item.getLastModifiedTime(), response?.date);
+    if (response.ranges?.toLowerCase() === 'none' ||
+        (response.encoding && response.encoding.toLowerCase() !== 'identity')) return;
+    const validator = strongValidator(item.getETag(), item.getLastModifiedTime(), response.date);
     if (!validator) return;
     return { size, validator };
   }
@@ -900,11 +912,14 @@ function createDownloads(session, {
         changed(true);
       },
       network(online) {
-        if (entry.terminal || entry.state === 'saving' || paused) return;
+        if (entry.terminal || entry.state === 'saving') return;
         if (!online && (!response || validator) && !(entry.total && entry.received >= entry.total)) {
           disconnected = true;
-          entry.state = 'offline';
+          // Drop a stale socket even during a user pause. The pause gate still
+          // prevents any new request until the user explicitly resumes.
           attempt.abort();
+          if (paused) return;
+          entry.state = 'offline';
           checkpoint(true);
           changed(true);
         } else if (online && entry.state === 'offline') {
@@ -1015,6 +1030,7 @@ function createDownloads(session, {
               // A disconnect may have aborted the stream during the last disk
               // write. The declared body is complete, so no socket read remains.
               if (disconnected && entry.total > 0 && entry.received === entry.total) break;
+              attempt.signal.throwIfAborted();
               const { value: chunk, done } = await waitForNetwork(() => chunks.next());
               attempt.signal.throwIfAborted();
               if (done) break;
@@ -1086,7 +1102,6 @@ function createDownloads(session, {
 
     if (restore) {
       reconnecting = true;
-      downloadsInParallel.set(entry.id, controls);
       if (!restore.autoResume) {
         paused = new Promise((resolve) => { wake = resolve; });
       }
@@ -1285,6 +1300,7 @@ function createDownloads(session, {
 
   session.on('will-download', onDownload);
   return {
+    refreshAccess,
     network(online) {
       if (closed) return;
       reconnect.network(online);
@@ -1392,7 +1408,7 @@ function createDownloads(session, {
         if (transfer.suspend) transfer.suspend();
         else transfer.cancel();
       }
-      session.webRequest.onHeadersReceived(null);
+      refreshAccess();
       session.removeListener('will-download', onDownload);
       persist();
     },

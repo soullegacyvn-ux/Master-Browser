@@ -179,6 +179,20 @@ app.whenReady().then(async () => {
     await t.complete();
     assert.equal(t.log.length, 2);
   });
+  await run('paused-across-outage', {}, async t => {
+    // Simulate an old connection that never sends a FIN or another byte.
+    t.manager.command('pause', t.entry.id);
+    t.manager.network(false);
+    t.hold = false;
+    t.manager.network(true);
+    await sleep(120);
+    assert.equal(t.log.length, 1);
+    assert.equal(t.entry.state, 'paused');
+    t.manager.command('resume', t.entry.id);
+    await t.complete();
+    assert.equal(t.log.length, 2);
+    assert.equal(t.log[1].start, 128 * 1024);
+  });
   await run('website-download', { native: true }, async t => {
     t.deny = true;
     t.manager.network(false);

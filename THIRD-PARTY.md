@@ -7,3 +7,5 @@ The browser installs a pinned Electron runtime from its upstream release after v
 The packaged JavaScript dependencies retain their own licenses. The installer includes EasyList. [Filter-list notice](browser/filter-lists/NOTICE.md)
 
 The Master Browser brand mark and Steam artwork are credited to Master Collection by Vincent.
+
+The local Steam, YouTube, Reddit, Twitch, Discord and GitHub shortcut icons come from [Simple Icons v14](https://github.com/simple-icons/simple-icons/tree/14.15.0). The icons identify their respective sites and are bundled for offline display.

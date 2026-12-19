@@ -322,6 +322,9 @@ if (!chrome || process.isMainFrame) {
     const label = path.find((part) => part instanceof HTMLLabelElement);
     const target = label?.control || path[0];
     if (!editable(target)) return;
+    // A touch can focus the DOM input while Electron still routes keys to the
+    // page's WebContentsView. Transfer native focus before the click arrives.
+    if (chrome) action('focus-toolbar-input');
     tap = { target, id: event.pointerId, x: event.clientX, y: event.clientY,
       origin: [event.screenX - event.clientX, event.screenY - event.clientY] };
   }, true);
@@ -808,6 +811,8 @@ if (contextMenu && process.isMainFrame) {
       if (fromController) showKeyboard();
     }),
     onChromeFocus: (callback) => ipcRenderer.on('focus-chrome-control', (_event, control) => callback(control)),
+    onToggleBookmarkBar: (callback) => ipcRenderer.on('toggle-bookmark-bar', () => callback()),
+    onPageFocus: (callback) => ipcRenderer.on('page-focused', () => callback()),
     onChromeFocusRestore: (callback) => ipcRenderer.on('restore-chrome-focus', () => callback()),
     onPanel: (callback) => ipcRenderer.on('focus-panel', () => callback()),
     onPreferencesError: (callback) => ipcRenderer.on('preferences-error', () => callback()),
@@ -861,10 +866,17 @@ if (process.isMainFrame) {
       cursor?.style.setProperty('display', 'none', 'important');
     }
 
-    window.addEventListener('blur', () => {
+    function resetPointer() {
       pointerMode = false;
+      incomingPointer = undefined;
       hideCursor();
-    });
+    }
+    window.addEventListener('blur', resetPointer);
+    if (chrome && !contextMenu) {
+      for (const channel of ['focus-chrome-control', 'focus-panel', 'focus-address']) {
+        ipcRenderer.on(channel, resetPointer);
+      }
+    }
     window.addEventListener('mousemove', (event) => {
       if (!cursor || (event.clientX === Math.round(x) && event.clientY === Math.round(y))) return;
       pointerMode = false;
@@ -936,7 +948,20 @@ if (process.isMainFrame) {
         pointerMode = true;
       }
 
+      const scroll = stick(axes[3] || 0);
+      // B dismisses browser panels even after the pointer was moved with the stick.
+      if (chrome && pointerMode && presses.some(edges => edges[1]) &&
+          (document.getElementById('browser-panel')?.hidden === false || document.activeElement?.id === 'address')) {
+        resetPointer();
+        for (const callback of padCallbacks) callback({ cancel: true });
+        return;
+      }
       if (chrome && (contextMenu || !pointerMode)) {
+        if (scroll && !contextMenu && !document.querySelector('dialog[open]')) {
+          const panel = document.getElementById('browser-panel');
+          const area = panel?.hidden ? document.getElementById('browser-home') : panel;
+          if (area) area.scrollTop += scroll * step * 1.7;
+        }
         for (const edges of presses) {
           const input = {
             accept: !!(edges[0] || edges[11]), cancel: !!edges[1], left: !!edges[14], right: !!edges[15],
@@ -951,7 +976,6 @@ if (process.isMainFrame) {
 
       const dx = analogX + (chrome ? 0 : Number(buttons[15]) - Number(buttons[14]));
       const dy = analogY + (chrome ? 0 : Number(buttons[13]) - Number(buttons[12]));
-      const scroll = stick(axes[3] || 0);
       const chromeAbove = chrome && pointerLayout?.edge === 'top';
       const minY = chrome && pointerLayout?.edge === 'bottom' ? pointerLayout.boundary : 0;
       const maxY = chromeAbove ? pointerLayout.boundary - 1 : innerHeight - 1;

@@ -1,6 +1,6 @@
 {
   "name": "deck-browser",
-  "version": "0.2.45",
+  "version": "0.2.48",
   "description": "Master Browser for Steam Gaming Mode",
   "main": "main.cjs",
   "scripts": {

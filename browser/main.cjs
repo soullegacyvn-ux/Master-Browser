@@ -142,6 +142,7 @@ function createWindow() {
   let premiumAccess = readPremiumAccess();
   const tabSession = createTabSession(app.getPath('userData'));
   const tabs = [];
+  const recentlyClosed = [];
   const pageTabs = new Map();
   const adSessions = new Set([browsing]);
   let adsUpdateTimer;
@@ -430,6 +431,7 @@ function createWindow() {
       engine,
       bookmarks,
       activeId: active.id,
+      canReopenTab: !active.privacy && recentlyClosed.length > 0,
       tabs: tabs.map(({ id, view, preview, pendingURL, rememberedTitle, privacy }) => ({
         id, title: view.webContents?.getTitle() || rememberedTitle, url: webURL(view.webContents?.getURL()) || pendingURL || '',
         preview: panel === 'tabs' ? preview : undefined, private: !!privacy,
@@ -748,6 +750,17 @@ function createWindow() {
       chrome.send('focus-panel');
       return;
     }
+    // Only explicit closes belong in the undo stack. Never retain a view or a private session.
+    if (!tab.privacy && !tab.driveOpener && !tab.popupOpener && tab.rememberedURL?.length <= 8192) {
+      const url = webURL(tab.rememberedURL);
+      if (url) {
+        recentlyClosed.push({
+          url, title: tab.rememberedTitle?.slice(0, 256), showPage: true, position: tabs.indexOf(tab),
+          navigation: normalizeHistory(tab.restoredNavigation || tab.navigation, url), scroll: tab.scroll,
+        });
+        if (recentlyClosed.length > 10) recentlyClosed.shift();
+      }
+    }
     closeTab(tab);
   }
 
@@ -1022,6 +1035,7 @@ function createWindow() {
     const url = webURL(page.getURL());
     if (clearingSite || !url || new URL(url).origin !== expectedOrigin) return;
     clearingSite = true;
+    if (!tab.privacy) recentlyClosed.length = 0;
     update();
     let result = 'site-data-cleared';
     try {
@@ -1174,6 +1188,11 @@ function createWindow() {
       case 'download-delete':
         if (panel === 'downloads') chrome.send('browser-notice', downloadsFor().deleteFile(value));
         break;
+      case 'download-delete-all':
+        if (panel === 'downloads' && active.id === value?.tab) {
+          chrome.send('browser-notice', downloadsFor().deleteAll(value.entries));
+        }
+        break;
       case 'download-pause': case 'download-resume': case 'download-cancel':
         {
           const transfer = name === 'download-cancel' && tabs.find((tab) =>
@@ -1247,7 +1266,8 @@ function createWindow() {
       }
       case 'new-tab':
         createTab();
-        chrome.send('focus-chrome-control', 'new-tab');
+        if (value === 'address') chrome.send('focus-address', false);
+        else chrome.send('focus-chrome-control', 'new-tab');
         break;
       case 'toolbar':
         leavePageFullscreen();
@@ -1256,6 +1276,9 @@ function createWindow() {
         chrome.send('focus-chrome-control', steamShortcut ? 'steam-menu' : deckyLaunch?.wasOpened() ? 'return-to-steam' : 'new-tab');
         break;
       case 'switch-tab': activate(tabs.find((tab) => tab.id === value)); break;
+      case 'reopen-tab':
+        if (!active.privacy && recentlyClosed.length) createTab(null, true, false, recentlyClosed.pop(), null);
+        break;
       case 'close-tab': requestCloseTab(value === undefined ? active : tabs.find((tab) => tab.id === value)); break;
       case 'confirm-private-close': {
         if (panel !== 'private-close') break;
@@ -1318,16 +1341,30 @@ function createWindow() {
       dismissPageMenu();
       return;
     }
-    let command;
+    let command, value;
     if (key === 'f6' || (input.control && key === 'l')) command = 'address';
-    if (key === 'escape' && panel) command = 'page';
+    // Downloads handles Escape locally so it can dismiss its confirmation first.
+    if (key === 'escape' && panel && panel !== 'downloads') command = 'page';
     if (key === 'escape' && fullscreenTab) command = 'fullscreen';
     if (input.control && key === 'tab') command = input.shift ? 'previous-tab' : 'next-tab';
-    if (input.control && key === 't') command = 'new-tab';
+    if ((input.control || input.meta) && !input.alt) {
+      if (key === 't') {
+        command = input.shift ? 'reopen-tab' : 'new-tab';
+        value = 'address';
+      } else if (!input.shift && /^[1-9]$/.test(key)) {
+        command = 'switch-tab';
+        value = tabs[key === '9' ? tabs.length - 1 : Number(key) - 1]?.id;
+      }
+    }
     if (input.control && key === 'w') command = 'close-tab';
     if (input.control && key === 'j') {
       event.preventDefault();
       action('panel', 'downloads');
+      return;
+    }
+    if ((input.control || input.meta) && input.shift && !input.alt && key === 'b') {
+      event.preventDefault();
+      chrome.send('toggle-bookmark-bar');
       return;
     }
     if (input.control && key === 'd') command = 'bookmark';
@@ -1340,13 +1377,18 @@ function createWindow() {
     if (input.alt && key === 'home') command = 'home';
     if (command) {
       event.preventDefault();
-      action(command);
+      action(command, value);
     }
   }
 
   function onAction(event, name, value) {
     const { sender, senderFrame } = event;
     const fromChrome = sender === chrome;
+    if (name === 'focus-toolbar-input') {
+      if (fromChrome && senderFrame === chrome.mainFrame && window.isFocused() &&
+          !fullscreenTab && !chrome.isFocused()) focusInput('chrome');
+      return;
+    }
     if (fromChrome && name === 'download-network') {
       if (value === 'online' || value === 'offline') downloadNetwork(value === 'online');
       return;
@@ -1537,12 +1579,14 @@ function createWindow() {
     pageTabs.set(contentsId, tab);
     page.once('destroyed', () => pageTabs.delete(contentsId));
     if (!drive) hevc.track(page);
-    tabs.push(tab);
+    tabs.splice(restored?.position ?? tabs.length, 0, tab);
     view.setVisible(false);
     view.setBackgroundColor('#ffffff');
     window.contentView.addChildView(view);
     page.on('focus', () => {
-      if (tab === active && !restoreSurface) inputSurface = 'page';
+      if (tab !== active || restoreSurface) return;
+      inputSurface = 'page';
+      if (!closing && chromeReady) chrome.send('page-focused');
     });
     page.on('before-mouse-event', (_event, mouse) => {
       if (mouse.type === 'mouseDown' && pageMenu?.tab === tab) dismissPageMenu(false);
@@ -1940,6 +1984,7 @@ function createWindow() {
   });
   window.on('closed', () => {
     closing = true;
+    recentlyClosed.length = 0;
     finishTypingPreview(null);
     for (const [channel, listener] of ipcListeners) ipcMain.removeListener(channel, listener);
     clearTimeout(keyboardTimer);

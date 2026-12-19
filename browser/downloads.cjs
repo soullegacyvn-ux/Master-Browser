@@ -324,7 +324,11 @@ function createDownloads(session, {
               info.size !== BigInt(entry.received)) throw new Error('Staged file changed');
         }
         await publishExclusive(source, entry.file);
-        try { entry.fileIdentity = fileIdentity(await files.lstat(entry.file, { bigint: true })); } catch {}
+        try {
+          const info = await files.lstat(entry.file, { bigint: true });
+          entry.fileIdentity = fileIdentity(info);
+          entry.fileMtimeNs = String(info.mtimeNs);
+        } catch {}
         return;
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
@@ -1273,6 +1277,23 @@ function createDownloads(session, {
     });
   }
 
+  // Resolve paths only from this manager's records, never from the toolbar.
+  function unlinkCompleted(entry) {
+    if (!entry?.terminal || entry.state !== 'completed' || !entry.fileIdentity || !path.isAbsolute(entry.file) ||
+        path.basename(entry.file) !== entry.name ||
+        [...entries.values()].some(other => other !== entry && other.file === entry.file &&
+          (!other.terminal || other.started > entry.started))) return 'delete-file-changed';
+    try {
+      const info = fs.lstatSync(entry.file, { bigint: true });
+      if (!info.isFile() || fileIdentity(info) !== entry.fileIdentity ||
+          (Number.isSafeInteger(entry.received) && info.size !== BigInt(entry.received)) ||
+          (entry.fileMtimeNs && String(info.mtimeNs) !== entry.fileMtimeNs)) return 'delete-file-changed';
+      fs.unlinkSync(entry.file);
+    } catch (error) {
+      if (error.code !== 'ENOENT') return 'delete-file-error';
+    }
+  }
+
   // Resume only transfers that were active when the regular window closed.
   // Never replay a website POST, a Drive confirmation or a private session.
   for (const entry of entries.values()) {
@@ -1359,29 +1380,39 @@ function createDownloads(session, {
       return false;
     },
     deleteFile(id) {
-      const entry = entries.get(id);
-      if (!entry?.terminal || entry.state !== 'completed' || !entry.fileIdentity || !path.isAbsolute(entry.file) ||
-          path.basename(entry.file) !== entry.name ||
-          [...entries.values()].some((other) => other !== entry && other.file === entry.file &&
-            (!other.terminal || other.started > entry.started))) return 'delete-file-changed';
-      let info;
-      try {
-        info = fs.lstatSync(entry.file, { bigint: true });
-      } catch (error) {
-        if (error.code !== 'ENOENT') return 'delete-file-error';
-      }
-      if (info) {
-        if (!info.isFile() || fileIdentity(info) !== entry.fileIdentity) return 'delete-file-changed';
-        try {
-          fs.unlinkSync(entry.file);
-        } catch (error) {
-          if (error.code !== 'ENOENT') return 'delete-file-error';
-        }
-      }
+      const error = unlinkCompleted(entries.get(id));
+      if (error) return error;
       entries.delete(id);
       const saved = persist();
       changed(true);
       return saved ? 'file-deleted' : 'delete-history-error';
+    },
+    deleteAll(confirmed) {
+      if (closed || !Array.isArray(confirmed) || !confirmed.length) return 'delete-all-skipped';
+      const removed = new Set();
+      for (const item of confirmed) {
+        const entry = entries.get(item?.id);
+        // Drive retries can reuse an ID. Never include a replacement or a
+        // transfer that finished while the confirmation was open.
+        if (!entry?.terminal || entry.started !== item.started || entry.state !== item.state ||
+            entry.fileIdentity !== item.fileIdentity || entry.fileMtimeNs !== item.fileMtimeNs || removed.has(entry)) continue;
+        // Older records cannot detect same-size edits. Only remove their history in bulk.
+        if (entry.state === 'completed' && entry.fileIdentity && entry.fileMtimeNs && unlinkCompleted(entry)) continue;
+        removed.add(entry);
+      }
+      if (!removed.size) return 'delete-all-skipped';
+      for (const entry of removed) entries.delete(entry.id);
+      const saved = persist();
+      if (!saved) {
+        for (const entry of removed) entries.set(entry.id, entry);
+      } else {
+        for (const entry of removed) {
+          if (entry.staged && entry.state !== 'completed') clearStage(entry);
+        }
+      }
+      changed(true);
+      if (!saved) return 'delete-all-history-error';
+      return removed.size === confirmed.length ? 'delete-all-done' : 'delete-all-skipped';
     },
     command(action, id) {
       if (!['pause', 'resume', 'cancel'].includes(action)) return;

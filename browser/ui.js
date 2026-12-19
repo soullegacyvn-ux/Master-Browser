@@ -7,6 +7,10 @@ const navigation = document.querySelector('#browser-navigation');
 const bookmarksBar = document.querySelector('#bookmarks-bar');
 const bookmarkLinks = document.querySelector('#bookmark-links');
 const homeBookmarks = document.querySelector('#home-bookmarks');
+const deleteAll = document.querySelector('#delete-all');
+const deleteDialog = document.querySelector('#delete-downloads');
+const keepDownloads = document.querySelector('#keep-downloads');
+const confirmDeleteAll = document.querySelector('#confirm-delete-all');
 const downloadSpeedUpgrade = document.querySelector('#download-speed-upgrade');
 const premiumIndicator = document.querySelector('#premium-indicator');
 const status = document.querySelector('#status');
@@ -25,6 +29,9 @@ let notice;
 let currentLanguage = 'en';
 let clearSiteOrigin;
 let deleteDownloadId;
+const downloadDrafts = new Map();
+let pendingDeletion;
+let deletionNoticeUntil = 0;
 
 // Only the local toolbar reports connection changes to the download manager.
 for (const event of ['offline', 'online']) {
@@ -34,6 +41,9 @@ if (!navigator.onLine) window.deck.action('download-network', 'offline');
 
 const translations = {
   en: {
+    clearAddress: 'Clear address', searchWith: 'Search {engine} or enter a URL',
+    suggestions: 'Open tabs and bookmarks', switchTab: 'Switch to tab', reopenTab: 'Reopen closed tab',
+    shortcuts: 'Shortcuts', suggestedSites: 'Show suggested shortcuts on new tabs', historyNavigation: 'Back / forward',
     toolbar: 'Browser tools', toolbarPosition: 'Toolbar position', toolbarTop: 'Top', toolbarBottom: 'Bottom', appearance: 'Appearance', privacy: 'Privacy', media: 'Video',
     'private-close': 'Close the last private tab?', keepPrivate: 'Keep tab open', stopPrivate: 'Cancel downloads and close',
     privateWarning: 'Closing this tab cancels unfinished private downloads. Completed files stay on disk.',
@@ -47,7 +57,7 @@ const translations = {
     downloadKeyboard: 'Download Master Keyboard', installKeyboard: 'Install Master Keyboard', findingRelease: 'Preparing download…',
     'keyboard-install-error': 'Could not open the Master Keyboard installer in Decky.',
     'keyboard-download-error': 'Could not find the latest Master Keyboard release.',
-    videoButton: 'Show download button on videos', downloadFromPage: 'Download video on this page',
+    videoButton: 'Show download button on videos', downloadFromPage: 'Find videos',
     navigation: 'Navigation', back: 'Back', forward: 'Forward', reload: 'Reload',
     stop: 'Stop loading', home: 'Home', address: 'Address or search term',
     placeholder: 'Search or enter a URL', go: 'Go', language: 'Language', search: 'Search',
@@ -80,7 +90,7 @@ const translations = {
     adblockLocked: 'Ad blocking is included in Premium.',
     premium: 'Premium', premiumActive: 'Premium active', premiumTrial: 'Premium trial active',
     premiumDetails: 'Master Keyboard Premium unlocks full download speed, multiple connections when supported, and ad blocking.',
-    standardDownloads: 'Standard speed. Direct transfers are limited to 2 MiB/s. Website-managed downloads use Chromium’s normal connection.',
+    standardDownloads: 'Standard speed · Direct downloads up to 2 MiB/s',
     fasterDownloads: 'Get faster downloads',
     unlockDownloadSpeed: 'Unlock Premium to download at full speed',
     unlockPremium: 'Unlock Premium', tryPremium: 'Start 24-hour trial',
@@ -107,6 +117,15 @@ const translations = {
     pause: 'Pause', resumeDownload: 'Resume', cancel: 'Cancel', retry: 'Retry',
     removeDownload: 'Remove', removeDownloadEntry: 'Remove from downloads',
     deleteFile: 'Delete file', confirmDeleteFile: 'Permanently delete this file from disk?',
+    deleteAll: 'Delete all', deleteAllTitle: 'Delete all downloads?',
+    deleteOneOnDisk: 'Permanently delete 1 file from disk.',
+    deleteManyOnDisk: 'Permanently delete {count} files from disk.',
+    removeOneOnly: 'Remove 1 entry from history only.',
+    removeManyOnly: 'Remove {count} entries from history only.',
+    keepActive: 'Active and paused downloads will stay.',
+    'delete-all-done': 'Finished downloads cleared.',
+    'delete-all-skipped': 'Some downloads could not be deleted. They remain in the list.',
+    'delete-all-history-error': 'Could not save download history. Some files may already be deleted.',
     'file-deleted': 'File deleted from disk.', 'delete-file-error': 'Could not delete the file from disk.',
     'delete-file-changed': 'This file has changed since it was downloaded. Check it in its folder.',
     'delete-history-error': 'The file was deleted, but the download history could not be updated.',
@@ -121,6 +140,9 @@ const translations = {
     loading: 'Loading…', invalid: 'Enter an HTTP(S) address or a search term.',
   },
   vi: {
+    clearAddress: 'Xóa địa chỉ', searchWith: 'Tìm trên {engine} hoặc nhập địa chỉ',
+    suggestions: 'Tab đang mở và dấu trang', switchTab: 'Chuyển đến tab', reopenTab: 'Mở lại tab vừa đóng',
+    shortcuts: 'Lối tắt', suggestedSites: 'Hiện lối tắt gợi ý trên tab mới', historyNavigation: 'Lùi / tiến',
     'private-close': 'Đóng tab riêng tư cuối cùng?', keepPrivate: 'Giữ tab mở', stopPrivate: 'Hủy tải và đóng',
     privateWarning: 'Đóng tab này sẽ hủy các lượt tải riêng tư chưa hoàn tất. Các tệp đã tải xong vẫn được giữ lại.',
     toolbar: 'Công cụ trình duyệt', toolbarPosition: 'Vị trí thanh công cụ', toolbarTop: 'Trên', toolbarBottom: 'Dưới', appearance: 'Giao diện', privacy: 'Riêng tư', media: 'Video',
@@ -134,7 +156,7 @@ const translations = {
     downloadKeyboard: 'Tải Master Keyboard', installKeyboard: 'Cài Master Keyboard', findingRelease: 'Đang chuẩn bị tải…',
     'keyboard-install-error': 'Không mở được trình cài Master Keyboard trong Decky.',
     'keyboard-download-error': 'Không tìm được bản phát hành Master Keyboard mới nhất.',
-    videoButton: 'Hiện nút tải trên video', downloadFromPage: 'Tải video trên trang này',
+    videoButton: 'Hiện nút tải trên video', downloadFromPage: 'Tìm video',
     navigation: 'Điều hướng', back: 'Quay lại', forward: 'Đi tới', reload: 'Tải lại',
     stop: 'Dừng tải', home: 'Trang chủ', address: 'Địa chỉ hoặc từ khóa',
     placeholder: 'Từ khóa hoặc URL', go: 'Mở', language: 'Ngôn ngữ', search: 'Tìm kiếm',
@@ -167,7 +189,7 @@ const translations = {
     adblockLocked: 'Chặn quảng cáo là tính năng Premium.',
     premium: 'Premium', premiumActive: 'Đã mở khóa Premium', premiumTrial: 'Đang dùng thử Premium',
     premiumDetails: 'Master Keyboard Premium mở tốc độ tải tối đa, tải nhiều kết nối khi máy chủ hỗ trợ và chặn quảng cáo.',
-    standardDownloads: 'Tốc độ chuẩn. Tải trực tiếp tối đa 2 MiB/s. Tệp do trang web quản lý dùng kết nối thông thường của Chromium.',
+    standardDownloads: 'Tốc độ chuẩn · Tải trực tiếp tối đa 2 MiB/s',
     fasterDownloads: 'Tải nhanh hơn',
     unlockDownloadSpeed: 'Mở Premium để tải ở tốc độ tối đa',
     unlockPremium: 'Mở khóa Premium', tryPremium: 'Dùng thử 24 giờ',
@@ -194,6 +216,15 @@ const translations = {
     pause: 'Tạm dừng', resumeDownload: 'Tiếp tục', cancel: 'Hủy', retry: 'Thử lại',
     removeDownload: 'Xóa mục', removeDownloadEntry: 'Xóa khỏi danh sách tải',
     deleteFile: 'Xóa tệp', confirmDeleteFile: 'Xóa vĩnh viễn tệp này khỏi ổ đĩa?',
+    deleteAll: 'Xóa tất cả', deleteAllTitle: 'Xóa tất cả lượt tải?',
+    deleteOneOnDisk: 'Xóa vĩnh viễn 1 tệp khỏi ổ đĩa.',
+    deleteManyOnDisk: 'Xóa vĩnh viễn {count} tệp khỏi ổ đĩa.',
+    removeOneOnly: 'Chỉ xóa 1 mục khỏi lịch sử.',
+    removeManyOnly: 'Chỉ xóa {count} mục khỏi lịch sử.',
+    keepActive: 'Giữ nguyên các lượt đang tải và tạm dừng.',
+    'delete-all-done': 'Đã xóa các lượt tải đã kết thúc.',
+    'delete-all-skipped': 'Một số lượt tải không xóa được và vẫn còn trong danh sách.',
+    'delete-all-history-error': 'Không lưu được lịch sử tải xuống. Một số tệp có thể đã bị xóa.',
     'file-deleted': 'Đã xóa tệp khỏi ổ đĩa.', 'delete-file-error': 'Không thể xóa tệp khỏi ổ đĩa.',
     'delete-file-changed': 'Tệp đã thay đổi từ lúc tải. Hãy kiểm tra trong thư mục lưu.',
     'delete-history-error': 'Đã xóa tệp nhưng không thể cập nhật lịch sử tải xuống.',
@@ -219,22 +250,169 @@ function icon(name) {
   return image;
 }
 
+// Bundled icons avoid requests to third-party favicon services on the new tab page.
+const suggestedSites = [
+  ['Steam', 'store.steampowered.com', 'steam'],
+  ['YouTube', 'www.youtube.com', 'youtube'],
+  ['Reddit', 'www.reddit.com', 'reddit'],
+  ['Twitch', 'www.twitch.tv', 'twitch'],
+  ['Discord', 'discord.com', 'discord'],
+  ['GitHub', 'github.com', 'github'],
+].map(([title, host, symbol]) => ({ title, host: host.replace(/^www\./, ''), url: 'https://' + host + '/', symbol }));
+const engines = { google: 'Google', duckduckgo: 'DuckDuckGo', bing: 'Bing', coccoc: 'Cốc Cốc' };
+let showBookmarks = localStorage.getItem('bookmark-bar') !== 'off';
+let showSuggestions = localStorage.getItem('suggested-sites') !== 'off';
+
+function siteHost(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+
+function siteMark(url, privateTab = false) {
+  const mark = document.createElement('span');
+  mark.className = 'site-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  const host = siteHost(url);
+  const known = suggestedSites.find(site => site.host === host);
+  if (privateTab || !host) {
+    mark.append(icon(privateTab ? 'private' : 'master-mark'));
+    mark.classList.add(privateTab ? 'incognito' : 'brand');
+  } else if (/^[0-9.:]+$/.test(host) || host.startsWith('[')) {
+    mark.append(icon('globe'));
+    mark.classList.add('local');
+  } else if (known) {
+    mark.dataset.site = known.symbol;
+    mark.append(icon('site-' + known.symbol));
+  } else {
+    mark.textContent = host[0].toUpperCase();
+    mark.dataset.tone = String([...host].reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % 5);
+  }
+  return mark;
+}
+
+function textSpan(text, className) {
+  const span = document.createElement('span');
+  span.className = className;
+  span.textContent = text;
+  return span;
+}
+
 function renderBookmarkBar(bookmarks) {
-  const signature = JSON.stringify(bookmarks);
+  const signature = JSON.stringify([bookmarks, showSuggestions]);
   if (signature === bookmarkSignature) return;
   bookmarkSignature = signature;
   function bookmarkButton({ url, title }) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'tool-button';
-    button.textContent = title || url;
-    button.title = url;
+    button.append(siteMark(url), textSpan(title || siteHost(url), 'site-name'));
+    button.title = (title || siteHost(url)) + '\n' + url;
     button.addEventListener('click', () => window.deck.action('open', url));
     return button;
   }
   bookmarkLinks.replaceChildren(...bookmarks.map(bookmarkButton));
-  homeBookmarks.replaceChildren(...bookmarks.slice(0, 6).map(bookmarkButton));
+  const sites = bookmarks.slice(-6).reverse();
+  if (showSuggestions && sites.length < 6) {
+    const saved = new Set(sites.map(({ url }) => siteHost(url)));
+    sites.push(...suggestedSites.filter(site => !saved.has(site.host)).slice(0, 6 - sites.length));
+  }
+  homeBookmarks.replaceChildren(...sites.map(bookmarkButton));
 }
+
+const clearAddress = document.getElementById('clear-address');
+const savePage = document.getElementById('save-page');
+const matches = document.getElementById('address-matches');
+const homeMatches = document.getElementById('home-matches');
+const toolbarMatches = document.getElementById('toolbar-matches');
+let highlighted = -1;
+
+function updateAddressTools(focused = document.activeElement) {
+  const copy = translations[currentLanguage];
+  const editing = focused === address || focused === clearAddress;
+  const canSave = currentState?.visible && currentState.url && !currentState.private;
+  const marked = canSave && currentState.bookmarks.some(item => item.url === currentState.url);
+  savePage.hidden = !canSave || editing;
+  savePage.setAttribute('aria-pressed', String(!!marked));
+  savePage.title = marked ? copy.removeBookmark : copy.saveBookmark;
+  savePage.setAttribute('aria-label', savePage.title);
+  clearAddress.hidden = !editing || !address.value;
+  address.placeholder = copy.searchWith.replace('{engine}', engines[currentState?.engine] || engines.google);
+}
+
+function closeMatches() {
+  if (!matches.hidden) matches.replaceChildren();
+  matches.hidden = true;
+  address.setAttribute('aria-expanded', 'false');
+  address.removeAttribute('aria-activedescendant');
+  highlighted = -1;
+}
+
+function highlightMatch(direction) {
+  const options = matches.children;
+  if (!options.length) return;
+  options[highlighted]?.setAttribute('aria-selected', 'false');
+  highlighted = (highlighted + 1 + direction + options.length + 1) % (options.length + 1) - 1;
+  const option = options[highlighted];
+  if (!option) return address.removeAttribute('aria-activedescendant');
+  option.setAttribute('aria-selected', 'true');
+  address.setAttribute('aria-activedescendant', option.id);
+  option.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function suggestAddress() {
+  closeMatches();
+  const query = address.value.trim().toLowerCase();
+  if (!query || !currentState || document.activeElement !== address) return;
+  const copy = translations[currentLanguage];
+  const seen = new Set();
+  function add(item, tab) {
+    if (!item.url || seen.has(item.url) || matches.childElementCount >= 4) return;
+    if (!(item.title + ' ' + item.url).toLowerCase().includes(query)) return;
+    seen.add(item.url);
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.tabIndex = -1;
+    option.id = 'match-' + matches.childElementCount;
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', 'false');
+    option.title = item.url;
+    option.append(icon(tab ? 'tabs' : 'bookmark'), textSpan(item.title || item.url, 'site-name'),
+      textSpan(tab ? copy.switchTab : siteHost(item.url), 'match-action'));
+    option.addEventListener('click', () => {
+      // A background tab may have navigated or closed since the last keystroke.
+      if (tab && !currentState.tabs.some(candidate => candidate.id === item.id &&
+          candidate.url === item.url && candidate.private === currentState.private)) {
+        return suggestAddress();
+      }
+      finishAddressEdit();
+      window.deck.action(tab ? 'switch-tab' : 'open', tab ? item.id : item.url);
+    });
+    matches.append(option);
+  }
+  for (const tab of currentState.tabs) {
+    if (tab.id !== currentState.activeId && !!tab.private === !!currentState.private) add(tab, true);
+  }
+  for (const item of currentState.bookmarks) {
+    if (matches.childElementCount >= 4) break;
+    add(item, false);
+  }
+  matches.hidden = !matches.childElementCount;
+  address.setAttribute('aria-expanded', String(!matches.hidden));
+}
+
+// Keep focus and the Steam keyboard on the text field through a tap on a suggestion.
+for (const control of [clearAddress, matches, address.form.querySelector('[type=submit]')]) {
+  control.addEventListener('pointerdown', event => { if (event.button === 0) event.preventDefault(); });
+}
+clearAddress.addEventListener('click', () => {
+  address.focus();
+  address.value = '';
+  address.dispatchEvent(new Event('input', { bubbles: true }));
+});
+address.addEventListener('input', (event) => {
+  updateAddressTools();
+  if (!event.isComposing) suggestAddress();
+});
+address.addEventListener('compositionend', suggestAddress);
 
 const browserHeader = document.querySelector('body > header');
 let measuredHeader = 0;
@@ -248,10 +426,16 @@ new ResizeObserver(() => {
 
 function updateStatus() {
   const copy = translations[currentLanguage];
-  resume.textContent = copy[currentState?.crashed ? 'reload' : 'resume'];
+  updateAddressTools();
+  const resumeLabel = copy[currentState?.crashed ? 'reload' : 'resume'];
+  const resumeTitle = currentState?.url && (currentState.title || siteHost(currentState.url));
+  resume.textContent = resumeTitle ? resumeLabel + ' · ' + resumeTitle : resumeLabel;
+  document.getElementById('controller-hints').hidden = !currentState?.steamMenu;
+  document.getElementById('private-label').hidden = !currentState?.private;
+  document.body.classList.toggle('is-private', !!currentState?.private);
+  browserHeader.classList.toggle('page-loading', !!currentState?.visible && currentState.loading);
   const pageMessage = (currentState?.visible || currentState?.crashed) &&
-    (copy[currentState.failure] || currentState.failure || copy[currentState.driveState] ||
-      (currentState.loading ? copy.loading : ''));
+    (copy[currentState.failure] || currentState.failure || copy[currentState.driveState]);
   const message = notice ? copy[notice] : pageMessage || '';
   if (status.textContent !== message) status.textContent = message;
   reload.dataset.label = currentState?.loading ? 'stop' : 'reload';
@@ -271,7 +455,8 @@ function updateStatus() {
     downloadCount ? copy.activeDownloads.replace('{count}', downloadCount) : copy.downloads);
   downloadSpeedUpgrade.hidden = !currentState?.standardDownloadActive ||
     currentState.panel === 'downloads' || currentState.panel === 'premium';
-  bookmarksBar.hidden = !(!downloadSpeedUpgrade.hidden || currentState?.visible && currentState.bookmarks.length > 0);
+  bookmarksBar.hidden = !(!downloadSpeedUpgrade.hidden || showBookmarks && currentState?.visible && currentState.bookmarks.length > 0);
+  bookmarkLinks.hidden = !showBookmarks || !currentState?.visible;
   premiumIndicator.hidden = !currentState?.premium;
   const premiumLabel = currentState?.premiumAccess === 'trial' ? copy.premiumTrial : copy.premiumActive;
   premiumIndicator.setAttribute('aria-label', 'PRO · ' + premiumLabel);
@@ -300,21 +485,67 @@ function setLanguage(locale) {
 
 address.form.addEventListener('submit', (event) => {
   event.preventDefault();
+  const option = matches.children[highlighted];
+  if (option) return option.click();
+  closeMatches();
   window.deck.action('open', address.value);
 });
 
 let selectAddressOnClick = false;
-address.addEventListener('focus', () => address.select());
+let editingAddress = false;
+address.addEventListener('focus', () => {
+  // Selecting during touch focus triggers Chromium's selection context menu
+  // before click, cancelling the pending Steam keyboard request.
+  if (!editingAddress && !selectAddressOnClick) address.select();
+  editingAddress = true;
+  updateAddressTools();
+});
 address.addEventListener('pointerdown', (event) => {
-  selectAddressOnClick = event.isTrusted && event.isPrimary && event.button === 0 && document.activeElement !== address;
+  selectAddressOnClick = event.isTrusted && event.isPrimary && event.button === 0 && !editingAddress;
+});
+address.addEventListener('pointerup', (event) => {
+  // A second tap inside a full selection normally opens Chromium's touch menu.
+  // Release the highlight before the native mouse events place the caret.
+  if (event.isTrusted && event.isPrimary && event.button === 0 && event.pointerType === 'touch' &&
+      editingAddress && address.value && address.selectionStart === 0 && address.selectionEnd === address.value.length) {
+    address.setSelectionRange(0, 0);
+  }
 });
 address.addEventListener('click', () => {
   // Chromium can place the caret after focus during the first pointer activation.
   if (selectAddressOnClick && address.selectionStart === address.selectionEnd) address.select();
   selectAddressOnClick = false;
 });
-address.addEventListener('blur', () => { selectAddressOnClick = false; });
+address.addEventListener('blur', (event) => {
+  selectAddressOnClick = false;
+  if (document.activeElement !== address) {
+    editingAddress = false;
+    closeMatches();
+    updateAddressTools(event.relatedTarget);
+  }
+});
+clearAddress.addEventListener('blur', (event) => updateAddressTools(event.relatedTarget));
 address.addEventListener('pointercancel', () => { selectAddressOnClick = false; });
+
+function finishAddressEdit() {
+  editingAddress = false;
+  selectAddressOnClick = false;
+  address.blur();
+  address.value = lastURL;
+  closeMatches();
+  updateAddressTools();
+}
+// The page has its own document. Switching to it doesn't clear activeElement
+// in the toolbar, whereas a temporary Steam overlay should keep the draft.
+window.deck.onPageFocus(finishAddressEdit);
+
+function toggleBookmarkBar() {
+  showBookmarks = !showBookmarks;
+  localStorage.setItem('bookmark-bar', showBookmarks ? 'on' : 'off');
+  updateStatus();
+  renderPanel();
+}
+window.deck.onToggleBookmarkBar(toggleBookmarkBar);
 
 document.querySelectorAll('button[data-action], button[data-panel]').forEach((button) => {
   button.addEventListener('click', () => {
@@ -334,19 +565,36 @@ window.deck.onAddressError(() => {
 window.deck.onNotice((message) => {
   if (!Object.hasOwn(translations[currentLanguage], message)) return;
   notice = message;
+  if (message.startsWith('delete-all-')) deletionNoticeUntil = performance.now() + 5000;
   updateStatus();
 });
 window.deck.onState((state) => {
+  const contextChanged = state.activeId !== lastTab || state.panel !== currentState?.panel;
+  if (contextChanged) {
+    closeMatches();
+    if (editingAddress) address.blur();
+    if (currentState?.panel === 'downloads') {
+      const field = document.getElementById('download-url');
+      if (field?.value) downloadDrafts.set(lastTab, field.value);
+      if (field) field.value = '';
+    }
+  }
+  if (downloadDrafts.size && (state.activeId !== lastTab || state.tabs.length < currentState.tabs.length)) {
+    for (const id of downloadDrafts.keys()) {
+      if (!state.tabs.some(tab => tab.id === id)) downloadDrafts.delete(id);
+    }
+  }
   currentState = state;
   document.documentElement.dataset.theme = state.theme;
   document.body.dataset.toolbarPosition = state.toolbarPosition;
   document.body.dataset.keyboard = state.steamKeyboardOpen ? 'open' : 'closed';
   document.getElementById('steam-menu').hidden = !state.steamMenu;
   document.getElementById('return-to-steam').hidden = !state.deckyLaunch;
-  notice = undefined;
-  const visibleURL = state.visible ? state.url : '';
-  if (state.activeId !== lastTab || visibleURL !== lastURL) {
-    if (state.activeId !== lastTab || document.activeElement !== address || !state.visible) {
+  if (state.panel !== 'downloads' || !notice?.startsWith('delete-all-') ||
+      performance.now() >= deletionNoticeUntil) notice = undefined;
+  const visibleURL = state.visible || state.panel ? state.url : '';
+  if (contextChanged || visibleURL !== lastURL) {
+    if (contextChanged || !editingAddress || !state.visible) {
       address.value = visibleURL;
     }
     lastURL = visibleURL;
@@ -379,6 +627,7 @@ document.addEventListener('focusin', ({ target }) => {
 });
 
 function focusPanel() {
+  if (deleteDialog.open) return keepDownloads.focus();
   (browserPanel.querySelector('button:enabled[data-primary]') || browserPanel.querySelector('button:enabled'))?.focus();
 }
 
@@ -395,16 +644,76 @@ window.deck.onChromeFocusRestore(() => {
   }
 });
 
-address.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') window.deck.action('page');
+deleteAll.addEventListener('click', () => {
+  if (currentState?.panel !== 'downloads' || deleteDialog.open) return;
+  const entries = currentState.downloads.filter(entry => entry.terminal)
+    .map(({ id, started, state, fileIdentity, fileMtimeNs }) => ({ id, started, state, fileIdentity, fileMtimeNs }));
+  if (!entries.length) return;
+  const copy = translations[currentLanguage];
+  const files = entries.filter(entry => entry.state === 'completed' && entry.fileIdentity && entry.fileMtimeNs).length;
+  const history = entries.length - files;
+  document.getElementById('delete-summary').textContent = [
+    files && (files === 1 ? copy.deleteOneOnDisk : copy.deleteManyOnDisk.replace('{count}', files)),
+    history && (history === 1 ? copy.removeOneOnly : copy.removeManyOnly.replace('{count}', history)),
+    copy.keepActive,
+  ].filter(Boolean).join(' ');
+  pendingDeletion = { tab: currentState.activeId, entries };
+  deleteDownloadId = undefined;
+  renderPanel();
+  deleteDialog.showModal();
+});
+function closeDeleteDialog() {
+  pendingDeletion = undefined;
+  deleteDialog.close();
+}
+keepDownloads.addEventListener('click', closeDeleteDialog);
+deleteDialog.addEventListener('cancel', () => { pendingDeletion = undefined; });
+confirmDeleteAll.addEventListener('click', () => {
+  if (!deleteDialog.open || !pendingDeletion || pendingDeletion.tab !== currentState.activeId) return;
+  window.deck.action('download-delete-all', pendingDeletion);
+  closeDeleteDialog();
+  focusPanel();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.repeat && !event.isComposing &&
+      currentState?.panel === 'downloads' && !deleteDialog.open) window.deck.action('page');
 });
 
+address.addEventListener('keydown', (event) => {
+  if (event.isComposing) return;
+  if (!matches.hidden && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault();
+    highlightMatch(event.key === 'ArrowDown' ? 1 : -1);
+  } else if (event.key === 'Escape') {
+    event.stopPropagation();
+    if (!matches.hidden) return closeMatches();
+    finishAddressEdit();
+    window.deck.action('page');
+  }
+});
+
+document.addEventListener('pointerdown', () => { delete document.body.dataset.pad; }, true);
 window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
+  document.body.dataset.pad = '';
   const focused = document.activeElement;
-  const scope = currentState?.panel ? document.querySelector('#browser-panel') : document;
+  if (deleteDialog.open) {
+    if (cancel) closeDeleteDialog();
+    else if (accept && deleteDialog.contains(focused)) focused.click();
+    else if (left) keepDownloads.focus();
+    else if (right) confirmDeleteAll.focus();
+    return;
+  }
+  if (focused === address && !matches.hidden) {
+    if (up || down) return highlightMatch(down ? 1 : -1);
+    if (accept && highlighted >= 0) return matches.children[highlighted].click();
+    if (cancel) return closeMatches();
+  }
+  const inPanel = !!currentState?.panel && browserPanel.contains(focused);
+  const scope = inPanel ? browserPanel : document;
   const controls = [...scope.querySelectorAll(':is(button, input, select):enabled')]
-    .filter((control) => control.getClientRects().length > 0);
+    .filter((control) => control.getAttribute('role') !== 'option' && control.getClientRects().length > 0);
   if (cancel) {
+    if (focused === address) finishAddressEdit();
     window.deck.action('page');
   } else if (accept && focused === address) {
     window.deck.showSteamKeyboard();
@@ -412,11 +721,11 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
     window.deck.showSteamKeyboard();
   } else if (accept && controls.includes(focused)) {
     focused.click();
-  } else if (currentState?.panel && (left || right || up || down) && scope.contains(focused)) {
+  } else if (inPanel && (left || right || up || down)) {
     const controlRows = scope.querySelector('#panel-controls [data-control-row]')
       ? '#panel-controls [data-control-row]' : '#panel-controls';
     const groups = [...scope.querySelectorAll(`.panel-header, ${controlRows}, .panel-row, .download-row, .settings-row, .premium-restore`)]
-      .map((row) => [...row.querySelectorAll('button:enabled, input:enabled')])
+      .map((row) => [...row.querySelectorAll('button:enabled, input:enabled')].filter(control => control.getClientRects().length))
       .filter((row) => row.length);
     const cardRows = new Map();
     for (const card of scope.querySelectorAll('.preview-card')) {
@@ -429,7 +738,8 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
     if (row < 0) return;
     const column = groups[row].indexOf(focused);
     const target = groups[Math.max(0, Math.min(groups.length - 1, row + Number(down) - Number(up)))];
-    target[Math.max(0, Math.min(target.length - 1, column + Number(right) - Number(left)))]?.focus();
+    const next = target[Math.max(0, Math.min(target.length - 1, column + Number(right) - Number(left)))];
+    next?.focus();
   } else if ((up || down) && controls.includes(focused)) {
     const positions = controls.map((control) => {
       const { x, y, width, height } = control.getBoundingClientRect();
@@ -462,13 +772,18 @@ function renderPanel() {
   const home = document.querySelector('#browser-home');
   const state = currentState;
   const kind = state?.panel;
+  if (deleteDialog.open && (kind !== 'downloads' || pendingDeletion?.tab !== state.activeId)) closeDeleteDialog();
+  deleteAll.hidden = kind !== 'downloads';
+  deleteAll.disabled = deleteAll.hidden || !state.downloads.some(entry => entry.terminal);
   if (kind !== 'settings') clearSiteOrigin = undefined;
   if (kind !== 'downloads') deleteDownloadId = undefined;
   panel.hidden = !kind;
   panel.dataset.kind = kind || '';
   home.hidden = !!kind || !!state?.visible;
   navigation.hidden = false;
-  document.body.dataset.navigation = state?.visible ? 'shown' : 'hidden';
+  document.body.dataset.navigation = home.hidden ? 'shown' : 'hidden';
+  const matchSlot = home.hidden ? toolbarMatches : homeMatches;
+  if (matches.parentElement !== matchSlot) matchSlot.append(matches);
   const addressSlot = home.hidden ? toolbarAddress : homeAddress;
   if (addressDock.parentElement !== addressSlot) addressSlot.append(addressDock);
   const statusSlot = kind ? panelStatus : home.hidden ? toolbarStatus : addressDock;
@@ -483,16 +798,20 @@ function renderPanel() {
   const copy = translations[currentLanguage];
   const marked = state.bookmarks.some((item) => item.url === state.url);
   const content = {
-    tabs: [state.tabs, state.activeId], bookmarks: [state.bookmarks, state.url, state.private],
+    tabs: [state.tabs, state.activeId, state.canReopenTab], bookmarks: [state.bookmarks, state.url, state.private],
     settings: [state.engine, state.premium, state.blockedPopups, state.blockedRequests, state.videoButton,
       state.fullscreen, state.toolbarPosition, state.theme, state.private, state.url, state.canClearSite,
-      state.clearingSite, state.steamMenu, clearSiteOrigin],
-    downloads: [state.downloads, state.downloadFolder, state.premium, state.standardDownloadActive, deleteDownloadId],
+      state.clearingSite, state.steamMenu, clearSiteOrigin, showSuggestions, showBookmarks],
+    downloads: [state.activeId, !!state.url, state.downloads, state.downloadFolder, state.premium,
+      state.standardDownloadActive, deleteDownloadId],
     premium: [state.premiumAccess, state.purchasePending, state.canManagePremium, state.showKeyboardDownload, state.installKeyboardInDecky],
     'download-folder': state.folderView, videos: state.videoSearch,
   };
   const signature = JSON.stringify([kind, currentLanguage, content[kind]]);
   if (signature === panelSignature) return;
+  if (panelSignature === undefined || document.getElementById('panel-items').dataset.renderedPanel !== kind) {
+    panel.scrollTop = 0;
+  }
   panelSignature = signature;
 
   const previous = document.activeElement?.dataset.panelControl;
@@ -500,7 +819,10 @@ function renderPanel() {
   const items = document.querySelector('#panel-items');
   const removeSelector = '[data-panel-control^="remove-download-"]';
   const previousRemoveIndex = [...items.querySelectorAll(removeSelector)].indexOf(document.activeElement);
-  document.querySelector('#panel-title').textContent = copy[kind];
+  const panelTitle = document.querySelector('#panel-title');
+  const panelIcon = { tabs: 'tabs', bookmarks: 'bookmark', downloads: 'download', settings: 'settings',
+    'download-folder': 'folder', 'private-close': 'private', videos: 'file-download' }[kind];
+  panelTitle.replaceChildren(...(panelIcon ? [icon(panelIcon)] : []), copy[kind]);
   const controlsKey = JSON.stringify([kind, currentLanguage, state.downloadFolder, state.premium]);
   const keepControls = kind === 'downloads' && controls.dataset.key === controlsKey;
   const draft = controls.querySelector('#download-url')?.value;
@@ -550,7 +872,18 @@ function renderPanel() {
     );
     items.append(hint(copy.privateWarning));
   } else if (kind === 'tabs') {
-    controls.append(button(copy.newTab, 'new-tab', () => window.deck.action('new-tab')));
+    const create = button(copy.newTab, 'new-tab', () => window.deck.action('new-tab'));
+    create.prepend(icon('add'));
+    create.className = 'panel-primary-button';
+    const privateTab = button(state.private ? copy.newRegularTab : copy.newPrivateTab, 'tab-private',
+      () => window.deck.action(state.private ? 'new-regular-tab' : 'new-private-tab'));
+    privateTab.prepend(icon(state.private ? 'globe' : 'private'));
+    controls.append(create, privateTab);
+    if (state.canReopenTab) {
+      const reopen = button(copy.reopenTab, 'reopen-tab', () => window.deck.action('reopen-tab'));
+      reopen.prepend(icon('reopen'));
+      controls.append(reopen);
+    }
     for (const tab of state.tabs) {
       const selectTab = button(tabLabel(tab, copy), 'tab-' + tab.id,
         () => window.deck.action('switch-tab', tab.id), tab.id === state.activeId);
@@ -565,7 +898,7 @@ function renderPanel() {
         image.alt = '';
         frame.append(image);
       } else {
-        frame.textContent = tab.url ? new URL(tab.url).hostname : copy.newTab;
+        frame.append(siteMark(tab.url, tab.private));
       }
       const caption = document.createElement('span');
       caption.className = 'preview-caption';
@@ -583,11 +916,16 @@ function renderPanel() {
     const save = button(marked ? copy.removeBookmark : copy.saveBookmark, 'bookmark-current',
       () => window.deck.action('bookmark'), true);
     save.disabled = !state.url || state.private;
+    save.prepend(icon('star'));
+    if (!marked) save.className = 'panel-primary-button';
     controls.append(save);
     if (!state.bookmarks.length) items.append(hint(copy.emptyBookmarks));
     for (const entry of state.bookmarks) {
       const open = button(entry.title, 'open-' + entry.url, () => window.deck.action('open', entry.url), !state.url);
       open.title = entry.url;
+      const labels = textSpan('', 'bookmark-label');
+      labels.append(textSpan(entry.title || entry.url, 'site-name'), textSpan(siteHost(entry.url), 'site-host'));
+      open.replaceChildren(siteMark(entry.url), labels);
       const remove = iconButton(copy.removeBookmark + ': ' + entry.title, 'close', 'remove-' + entry.url,
         () => window.deck.action('remove-bookmark', entry.url));
       row(open, remove);
@@ -689,8 +1027,12 @@ function renderPanel() {
       const location = document.createElement('div');
       const label = document.createElement('strong');
       label.textContent = copy.saveTo;
-      const destination = hint(state.downloadFolder);
+      const destination = hint('');
+      const pathText = document.createElement('bdi');
+      pathText.textContent = state.downloadFolder;
+      destination.append(pathText);
       destination.className = 'download-path';
+      destination.title = state.downloadFolder;
       location.append(label, destination);
       folder.append(location,
         button(copy['download-folder'], 'choose-folder', () => window.deck.action('download-folder')),
@@ -720,8 +1062,14 @@ function renderPanel() {
         window.deck.action('download-url', input.value);
         input.value = '';
       });
+      folder.querySelector('[data-panel-control="choose-folder"]').prepend(icon('folder'));
+      form.querySelector('[data-panel-control="start-download"]').prepend(icon('download'));
       tools.append(form, folder);
-      controls.append(tools);
+      controls.prepend(tools);
+    }
+    if (downloadDrafts.has(state.activeId)) {
+      controls.querySelector('#download-url').value = downloadDrafts.get(state.activeId);
+      downloadDrafts.delete(state.activeId);
     }
     controls.querySelector('[data-panel-control=find-videos]').disabled = !state.url;
     const existingRows = new Map([...items.children].map((row) => [row.dataset.downloadId, row]));
@@ -753,8 +1101,11 @@ function renderPanel() {
       title.textContent = entry.name || copy.driveFile;
       title.title = entry.file || title.textContent;
       const showSize = ['progressing', 'retrying', 'offline', 'paused', 'interrupted', 'saving', 'completed'].includes(entry.state);
+      const ext = title.textContent.match(/\.([a-z0-9]{1,4})$/i)?.[1].toUpperCase();
+      row.dataset.extension = ext || 'FILE';
+      row.dataset.state = entry.state;
       progress.textContent = (copy[entry.state] || copy.interrupted) + (showSize ? ' · ' + size(entry.received) +
-        (entry.total > 0 ? ' / ' + size(entry.total) : '') : '');
+        (entry.total > 0 && entry.state !== 'completed' ? ' / ' + size(entry.total) : '') : '');
       connections.hidden = !(entry.connections > 1);
       if (!connections.hidden) connections.textContent = copy.connections.replace('{count}', entry.connections);
       percentage.hidden = entry.terminal || !(entry.total > 0);
@@ -907,10 +1258,10 @@ function renderPanel() {
       const control = button(enabled ? copy.on : copy.off, id, fn);
       control.setAttribute('aria-pressed', String(enabled));
       control.setAttribute('aria-label', label);
+      control.className = 'switch';
       setting(section, label, [control]);
     }
 
-    if (state.steamMenu) row(button(copy.quitBrowser, 'quit-browser', () => window.deck.action('quit-browser')));
 
     const appearance = group(copy.appearance);
     setting(appearance, copy.language, Object.entries({en: 'English', vi: 'Tiếng Việt'}).map(([id, label]) => {
@@ -936,8 +1287,16 @@ function renderPanel() {
     }));
     toggle(appearance, copy.fullscreen, 'fullscreen', state.fullscreen, () => window.deck.action('fullscreen'));
 
+    toggle(appearance, copy.bookmarkBar, 'show-bookmarks', showBookmarks, toggleBookmarkBar);
+    toggle(appearance, copy.suggestedSites, 'show-suggested-sites', showSuggestions, () => {
+      showSuggestions = !showSuggestions;
+      localStorage.setItem('suggested-sites', showSuggestions ? 'on' : 'off');
+      renderBookmarkBar(currentState.bookmarks);
+      renderPanel();
+    });
+
     const search = group(copy.search);
-    setting(search, copy.searchEngine, Object.entries({google: 'Google', duckduckgo: 'DuckDuckGo', bing: 'Bing', coccoc: 'Cốc Cốc'})
+    setting(search, copy.searchEngine, Object.entries(engines)
       .map(([id, label]) => {
         const engine = button(label, id, () => window.deck.action('engine', id));
         engine.setAttribute('aria-pressed', String(id === state.engine));
@@ -978,6 +1337,11 @@ function renderPanel() {
     }
     const video = group(copy.media);
     toggle(video, copy.videoButton, 'video-button', state.videoButton, () => window.deck.action('video-button'));
+    if (state.steamMenu) {
+      const quit = button(copy.quitBrowser, 'quit-browser', () => window.deck.action('quit-browser'));
+      quit.prepend(icon('return'));
+      row(quit);
+    }
     items.append(hint('Master Collection by Vincent'));
   }
   if (previous) {
@@ -1001,9 +1365,12 @@ function tabLabel(tab, copy) {
 function renderTabs() {
   if (!currentState) return;
   const { tabs, activeId } = currentState;
+  const count = document.getElementById('tabs-count');
+  if (count.textContent !== String(tabs.length)) count.textContent = tabs.length;
   const copy = translations[currentLanguage];
   const rows = new Map([...tabList.children].map((element) => [Number(element.dataset.id), element]));
   let reveal;
+  let nextTab = tabList.firstElementChild;
   for (const tab of tabs) {
     let row = rows.get(tab.id);
     if (!row) {
@@ -1020,14 +1387,20 @@ function renderTabs() {
       close.append(icon('close'));
       close.addEventListener('click', () => window.deck.action('close-tab', tab.id));
       row.append(open, close);
-      tabList.append(row);
     }
+    // Reopened tabs can return in the middle of the strip.
+    if (row !== nextTab) tabList.insertBefore(row, nextTab);
+    nextTab = row.nextElementSibling;
     const [open, close] = row.children;
     const title = tabLabel(tab, copy);
     const current = tab.id === activeId;
     if (current && !row.classList.contains('tab-active')) reveal = row;
     row.classList.toggle('tab-active', current);
-    if (open.textContent !== title) open.textContent = title;
+    const identity = tab.private ? 'private' : 'site:' + siteHost(tab.url);
+    if (open.dataset.site !== identity) {
+      open.dataset.site = identity;
+      open.replaceChildren(siteMark(tab.url, tab.private), textSpan(title, 'site-name'));
+    } else if (open.lastChild.textContent !== title) open.lastChild.textContent = title;
     open.title = title;
     if (current) open.setAttribute('aria-current', 'true');
     else open.removeAttribute('aria-current');
@@ -1036,13 +1409,19 @@ function renderTabs() {
     rows.delete(tab.id);
   }
   for (const row of rows.values()) row.remove();
-  if (reveal) {
-    const tab = reveal.getBoundingClientRect();
-    const strip = tabList.getBoundingClientRect();
-    if (tab.left < strip.left) tabList.scrollLeft += tab.left - strip.left;
-    else if (tab.right > strip.right) tabList.scrollLeft += tab.right - strip.right;
-  }
+  if (reveal) revealTab(reveal);
 }
+
+function revealTab(row) {
+  if (!row) return;
+  const tab = row.getBoundingClientRect();
+  const strip = tabList.getBoundingClientRect();
+  if (tab.left < strip.left) tabList.scrollLeft += tab.left - strip.left;
+  else if (tab.right > strip.right) tabList.scrollLeft += tab.right - strip.right;
+}
+
+// The tab strip gets narrower when the address moves to the new tab page.
+new ResizeObserver(() => revealTab(tabList.querySelector('.tab-active'))).observe(tabList);
 
 tabList.addEventListener('contextmenu', (event) => {
   const row = event.target.closest('.tab');

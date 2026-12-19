@@ -1,8 +1,15 @@
 # Release audit
 
-Master Browser 0.2.45 with Decky plugin 0.1.30.
+Master Browser 0.2.48 with Decky plugin 0.1.31.
 
 ## Checks for this release
+
+- Address editing, tab controls and browser panels are exercised with simulated keyboard, controller and touch input. Reopening a closed tab excludes private tabs.
+- The Downloads confirmation separates files to be deleted from history entries. Tests cover cancellation, replacement files, same-size edits, symbolic links, missing modification times, active transfers and changes while the confirmation is open.
+- Each tab keeps its own unsubmitted download link. Closing a tab discards the draft. Progress updates within a tab preserve it.
+- These tests use an isolated Electron session on Bazzite. Physical controls and SteamOS hardware still need field testing.
+
+## Checks for 0.2.45
 
 - A tap on an editable field now sends one keyboard request. The tests cover touch, mouse, labels, web components and editable text. Tab navigation, a drag selection and automatic focus no longer trigger a request. A separate check covers leaving the field while a request is pending.
 - Controller polling pauses when the browser loses focus or the keyboard opens. The tests check that a held button does not trigger a new command on return. Quick settings pick up file changes without rereading four files on every idle poll.

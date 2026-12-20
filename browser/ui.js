@@ -41,7 +41,9 @@ if (!navigator.onLine) window.deck.action('download-network', 'offline');
 
 const translations = {
   en: {
+    findInPage: 'Find in page', previousMatch: 'Previous match', nextMatch: 'Next match', closeFind: 'Close find', noMatch: 'No matches',
     clearAddress: 'Clear address', searchWith: 'Search {engine} or enter a URL',
+    pageZoom: 'Page zoom', zoomIn: 'Zoom in', zoomOut: 'Zoom out', zoomReset: 'Reset zoom to 100%',
     suggestions: 'Open tabs and bookmarks', switchTab: 'Switch to tab', reopenTab: 'Reopen closed tab',
     shortcuts: 'Shortcuts', suggestedSites: 'Show suggested shortcuts on new tabs', historyNavigation: 'Back / forward',
     toolbar: 'Browser tools', toolbarPosition: 'Toolbar position', toolbarTop: 'Top', toolbarBottom: 'Bottom', appearance: 'Appearance', privacy: 'Privacy', media: 'Video',
@@ -140,7 +142,9 @@ const translations = {
     loading: 'Loading…', invalid: 'Enter an HTTP(S) address or a search term.',
   },
   vi: {
+    findInPage: 'Tìm trong trang', previousMatch: 'Kết quả trước', nextMatch: 'Kết quả sau', closeFind: 'Đóng tìm kiếm', noMatch: 'Không tìm thấy',
     clearAddress: 'Xóa địa chỉ', searchWith: 'Tìm trên {engine} hoặc nhập địa chỉ',
+    pageZoom: 'Thu phóng trang', zoomIn: 'Phóng to', zoomOut: 'Thu nhỏ', zoomReset: 'Đặt lại mức thu phóng về 100%',
     suggestions: 'Tab đang mở và dấu trang', switchTab: 'Chuyển đến tab', reopenTab: 'Mở lại tab vừa đóng',
     shortcuts: 'Lối tắt', suggestedSites: 'Hiện lối tắt gợi ý trên tab mới', historyNavigation: 'Lùi / tiến',
     'private-close': 'Đóng tab riêng tư cuối cùng?', keepPrivate: 'Giữ tab mở', stopPrivate: 'Hủy tải và đóng',
@@ -319,6 +323,7 @@ function renderBookmarkBar(bookmarks) {
 }
 
 const clearAddress = document.getElementById('clear-address');
+const submitAddress = address.form.querySelector('[type=submit]');
 const savePage = document.getElementById('save-page');
 const matches = document.getElementById('address-matches');
 const homeMatches = document.getElementById('home-matches');
@@ -327,7 +332,8 @@ let highlighted = -1;
 
 function updateAddressTools(focused = document.activeElement) {
   const copy = translations[currentLanguage];
-  const editing = focused === address || focused === clearAddress;
+  const editing = focused === address || focused === clearAddress || focused === submitAddress;
+  address.form.classList.toggle('editing', editing);
   const canSave = currentState?.visible && currentState.url && !currentState.private;
   const marked = canSave && currentState.bookmarks.some(item => item.url === currentState.url);
   savePage.hidden = !canSave || editing;
@@ -400,7 +406,7 @@ function suggestAddress() {
 }
 
 // Keep focus and the Steam keyboard on the text field through a tap on a suggestion.
-for (const control of [clearAddress, matches, address.form.querySelector('[type=submit]')]) {
+for (const control of [clearAddress, matches, submitAddress]) {
   control.addEventListener('pointerdown', event => { if (event.button === 0) event.preventDefault(); });
 }
 clearAddress.addEventListener('click', () => {
@@ -477,6 +483,7 @@ function setLanguage(locale) {
     element.setAttribute('aria-label', label);
     if (element instanceof HTMLButtonElement) element.title = label;
   }
+  findInput.placeholder = copy.findInPage;
   address.placeholder = copy.placeholder;
   updateStatus();
   renderTabs();
@@ -494,6 +501,7 @@ address.form.addEventListener('submit', (event) => {
 let selectAddressOnClick = false;
 let editingAddress = false;
 address.addEventListener('focus', () => {
+  if (!findBar.hidden) window.deck.action('find-close', 'address');
   // Selecting during touch focus triggers Chromium's selection context menu
   // before click, cancelling the pending Steam keyboard request.
   if (!editingAddress && !selectAddressOnClick) address.select();
@@ -516,21 +524,25 @@ address.addEventListener('click', () => {
   if (selectAddressOnClick && address.selectionStart === address.selectionEnd) address.select();
   selectAddressOnClick = false;
 });
-address.addEventListener('blur', (event) => {
-  selectAddressOnClick = false;
-  if (document.activeElement !== address) {
+address.form.addEventListener('focusout', (event) => {
+  // A temporary Steam overlay blurs the document but leaves the active control intact.
+  if (document.activeElement === event.target) return;
+  if (event.target === address) {
+    selectAddressOnClick = false;
     editingAddress = false;
     closeMatches();
-    updateAddressTools(event.relatedTarget);
   }
+  // Clear and Go are still part of the edit. Outside the form, show the site's actual URL.
+  if (currentState?.visible && !address.form.contains(event.relatedTarget)) address.value = lastURL;
+  updateAddressTools(event.relatedTarget);
 });
-clearAddress.addEventListener('blur', (event) => updateAddressTools(event.relatedTarget));
 address.addEventListener('pointercancel', () => { selectAddressOnClick = false; });
 
 function finishAddressEdit() {
   editingAddress = false;
   selectAddressOnClick = false;
-  address.blur();
+  const focused = document.activeElement;
+  if (address.form.contains(focused)) focused.blur();
   address.value = lastURL;
   closeMatches();
   updateAddressTools();
@@ -554,6 +566,64 @@ document.querySelectorAll('button[data-action], button[data-panel]').forEach((bu
   });
 });
 
+const findBar = document.getElementById('page-find');
+const findInput = document.getElementById('find-input');
+const findCount = document.getElementById('find-count');
+let findTab;
+let findTimer;
+let sentQuery;
+
+function submitFind(reverse = false) {
+  clearTimeout(findTimer);
+  if (findBar.hidden) return;
+  const text = findInput.value;
+  const advance = !!text && sentQuery === text;
+  sentQuery = text;
+  window.deck.action('find-text', { tab: findTab, text, advance, reverse });
+}
+
+function scheduleFind() {
+  clearTimeout(findTimer);
+  findCount.textContent = '';
+  if (findInput.value) findTimer = setTimeout(submitFind, 70);
+  else submitFind();
+}
+findInput.addEventListener('input', event => {
+  if (!event.isComposing) scheduleFind();
+});
+findInput.addEventListener('compositionend', scheduleFind);
+findInput.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  submitFind(event.shiftKey);
+});
+findBar.addEventListener('submit', event => {
+  event.preventDefault();
+  submitFind();
+});
+document.getElementById('find-previous').addEventListener('click', () => submitFind(true));
+
+window.deck.onPageFind(state => {
+  if (state.close) {
+    clearTimeout(findTimer);
+    findBar.hidden = true;
+    findInput.value = '';
+    findCount.textContent = '';
+    findTab = sentQuery = undefined;
+  } else if (state.open && state.tab === currentState.activeId) {
+    finishAddressEdit();
+    findTab = state.tab;
+    findBar.hidden = false;
+    findInput.focus();
+    findInput.select();
+    if (state.keyboard) window.deck.showSteamKeyboard();
+  } else if (state.advance) {
+    submitFind(state.reverse);
+  } else if (state.tab === findTab && sentQuery && sentQuery === findInput.value) {
+    findCount.textContent = state.matches ? state.position + ' / ' + state.matches : translations[currentLanguage].noMatch;
+  }
+});
+
 window.deck.onAddress(() => {
   address.focus();
   address.select();
@@ -569,6 +639,7 @@ window.deck.onNotice((message) => {
   updateStatus();
 });
 window.deck.onState((state) => {
+  const previousState = currentState;
   const contextChanged = state.activeId !== lastTab || state.panel !== currentState?.panel;
   if (contextChanged) {
     closeMatches();
@@ -605,7 +676,7 @@ window.deck.onState((state) => {
   reload.disabled = !state.url && !state.loading && !state.failure;
   resume.hidden = !state.url && !state.crashed;
   resume.dataset.action = state.crashed ? 'reload' : 'page';
-  renderTabs();
+  renderTabs(previousState);
   renderBookmarkBar(state.bookmarks);
   updateStatus();
   renderPanel();
@@ -679,7 +750,7 @@ document.addEventListener('keydown', event => {
       currentState?.panel === 'downloads' && !deleteDialog.open) window.deck.action('page');
 });
 
-address.addEventListener('keydown', (event) => {
+address.form.addEventListener('keydown', (event) => {
   if (event.isComposing) return;
   if (!matches.hidden && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
     event.preventDefault();
@@ -703,6 +774,7 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
     else if (right) confirmDeleteAll.focus();
     return;
   }
+  if (cancel && !findBar.hidden) return window.deck.action('find-close');
   if (focused === address && !matches.hidden) {
     if (up || down) return highlightMatch(down ? 1 : -1);
     if (accept && highlighted >= 0) return matches.children[highlighted].click();
@@ -713,9 +785,9 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
   const controls = [...scope.querySelectorAll(':is(button, input, select):enabled')]
     .filter((control) => control.getAttribute('role') !== 'option' && control.getClientRects().length > 0);
   if (cancel) {
-    if (focused === address) finishAddressEdit();
+    if (address.form.contains(focused)) finishAddressEdit();
     window.deck.action('page');
-  } else if (accept && focused === address) {
+  } else if (accept && (focused === address || focused === findInput)) {
     window.deck.showSteamKeyboard();
   } else if (accept && ['download-url', 'folder-path', 'premium-license'].includes(focused.id)) {
     window.deck.showSteamKeyboard();
@@ -767,6 +839,73 @@ window.deck.onPad(({ accept, cancel, left, right, up, down }) => {
 
 setLanguage(localStorage.getItem('language'));
 
+const rateSamples = new WeakMap();
+function downloadSize(bytes) {
+  const mb = Math.max(0, Number(bytes) || 0) / 1048576;
+  if (mb >= 1024) return (mb / 1024).toFixed(2) + ' GB';
+  return mb >= 1 ? mb.toFixed(1) + ' MB' : Math.round(mb * 1024) + ' KB';
+}
+
+function transferRate(row, { received, state }) {
+  if (state !== 'progressing') {
+    rateSamples.delete(row);
+    return '';
+  }
+  const time = performance.now();
+  const sample = rateSamples.get(row);
+  if (!sample || received < sample.received || time - sample.time > 4000) {
+    rateSamples.set(row, { time, received });
+    return '';
+  }
+  if (time - sample.time >= 750) {
+    const current = (received - sample.received) * 1000 / (time - sample.time);
+    sample.speed = sample.speed ? (current + sample.speed) / 2 : current;
+    sample.received = received;
+    sample.time = time;
+  }
+  return sample.speed ? ' · ' + downloadSize(sample.speed) + '/s' : '';
+}
+
+function updateDownloadMeter(row, entry) {
+  const copy = translations[currentLanguage];
+  const [, summary, meter] = row.firstElementChild.children;
+  const [progress, , percentage] = summary.children;
+  const showSize = ['progressing', 'retrying', 'offline', 'paused', 'interrupted', 'saving', 'completed'].includes(entry.state);
+  const text = (copy[entry.state] || copy.interrupted) + (showSize ? ' · ' + downloadSize(entry.received) +
+    (entry.total > 0 && entry.state !== 'completed' ? ' / ' + downloadSize(entry.total) : '') : '') + transferRate(row, entry);
+  if (progress.textContent !== text) progress.textContent = text;
+  const known = entry.total > 0;
+  const hide = entry.terminal || !known;
+  if (percentage.hidden !== hide) percentage.hidden = hide;
+  if (!hide) {
+    const percent = Math.min(100, Math.floor(entry.received * 100 / entry.total)) + '%';
+    if (percentage.textContent !== percent) percentage.textContent = percent;
+  }
+  if (meter.hidden) return;
+  if (known) {
+    if (meter.max !== entry.total) meter.max = entry.total;
+    meter.value = entry.received;
+  } else {
+    meter.removeAttribute('max');
+    meter.removeAttribute('value');
+  }
+}
+
+// A transfer tick must not rebuild the toolbar, move keyboard focus or touch completed rows.
+window.deck.onDownloadProgress((updates) => {
+  if (currentState?.panel !== 'downloads') return;
+  const changes = new Map(updates.map(item => [item.id, item]));
+  const downloads = currentState.downloads.map(entry => {
+    if (entry.terminal || !changes.has(entry.id)) return entry;
+    const { received, total } = changes.get(entry.id);
+    const next = { ...entry, received, total };
+    const row = document.querySelector(`.download-row[data-download-id="${CSS.escape(entry.id)}"]`);
+    if (row) updateDownloadMeter(row, next);
+    return next;
+  });
+  currentState = { ...currentState, downloads };
+});
+
 function renderPanel() {
   const panel = document.querySelector('#browser-panel');
   const home = document.querySelector('#browser-home');
@@ -799,7 +938,7 @@ function renderPanel() {
   const marked = state.bookmarks.some((item) => item.url === state.url);
   const content = {
     tabs: [state.tabs, state.activeId, state.canReopenTab], bookmarks: [state.bookmarks, state.url, state.private],
-    settings: [state.engine, state.premium, state.blockedPopups, state.blockedRequests, state.videoButton,
+    settings: [state.engine, state.premium, state.blockedPopups, state.blockedRequests, state.videoButton, state.pageZoom,
       state.fullscreen, state.toolbarPosition, state.theme, state.private, state.url, state.canClearSite,
       state.clearingSite, state.steamMenu, clearSiteOrigin, showSuggestions, showBookmarks],
     downloads: [state.activeId, !!state.url, state.downloads, state.downloadFolder, state.premium,
@@ -818,6 +957,7 @@ function renderPanel() {
   const controls = document.querySelector('#panel-controls');
   const items = document.querySelector('#panel-items');
   const removeSelector = '[data-panel-control^="remove-download-"]';
+  const previousRow = kind === 'downloads' && document.activeElement?.closest('.download-row');
   const previousRemoveIndex = [...items.querySelectorAll(removeSelector)].indexOf(document.activeElement);
   const panelTitle = document.querySelector('#panel-title');
   const panelIcon = { tabs: 'tabs', bookmarks: 'bookmark', downloads: 'download', settings: 'settings',
@@ -1074,11 +1214,6 @@ function renderPanel() {
     controls.querySelector('[data-panel-control=find-videos]').disabled = !state.url;
     const existingRows = new Map([...items.children].map((row) => [row.dataset.downloadId, row]));
     const rows = [];
-    const size = (bytes) => {
-      const mb = Math.max(0, Number(bytes) || 0) / 1048576;
-      if (mb >= 1024) return (mb / 1024).toFixed(2) + ' GB';
-      return mb >= 1 ? mb.toFixed(1) + ' MB' : Math.round(mb * 1024) + ' KB';
-    };
     for (const entry of state.downloads) {
       let row = existingRows.get(entry.id);
       if (!row) {
@@ -1097,30 +1232,17 @@ function renderPanel() {
       existingRows.delete(entry.id);
       const details = row.firstElementChild;
       const [title, summary, meter] = details.children;
-      const [progress, connections, percentage] = summary.children;
+      const connections = summary.children[1];
       title.textContent = entry.name || copy.driveFile;
       title.title = entry.file || title.textContent;
-      const showSize = ['progressing', 'retrying', 'offline', 'paused', 'interrupted', 'saving', 'completed'].includes(entry.state);
       const ext = title.textContent.match(/\.([a-z0-9]{1,4})$/i)?.[1].toUpperCase();
       row.dataset.extension = ext || 'FILE';
       row.dataset.state = entry.state;
-      progress.textContent = (copy[entry.state] || copy.interrupted) + (showSize ? ' · ' + size(entry.received) +
-        (entry.total > 0 && entry.state !== 'completed' ? ' / ' + size(entry.total) : '') : '');
       connections.hidden = !(entry.connections > 1);
       if (!connections.hidden) connections.textContent = copy.connections.replace('{count}', entry.connections);
-      percentage.hidden = entry.terminal || !(entry.total > 0);
-      if (!percentage.hidden) percentage.textContent = Math.min(100, Math.floor(entry.received * 100 / entry.total)) + '%';
       meter.hidden = entry.terminal || entry.state === 'drive-confirm';
-      if (!meter.hidden) {
-        meter.setAttribute('aria-label', title.textContent);
-        if (entry.total > 0) {
-          meter.max = entry.total;
-          meter.value = entry.received;
-        } else {
-          meter.removeAttribute('max');
-          meter.removeAttribute('value');
-        }
-      }
+      if (!meter.hidden) meter.setAttribute('aria-label', title.textContent);
+      updateDownloadMeter(row, entry);
 
       const commands = new Map();
       const command = (action, label, name = action + entry.id) => commands.set(name, [action, copy[label]]);
@@ -1272,6 +1394,21 @@ function renderPanel() {
       option.setAttribute('aria-pressed', String(id === currentLanguage));
       return option;
     }));
+    if (state.pageZoom) {
+      const { percent, smaller, larger } = state.pageZoom;
+      function zoomButton(label, action, title, enabled) {
+        const control = button(label, 'zoom-' + action, () => window.deck.action('page-zoom', action));
+        control.title = title;
+        control.setAttribute('aria-label', action === 'reset' ? label + ', ' + title : title);
+        control.disabled = !enabled;
+        return control;
+      }
+      setting(appearance, copy.pageZoom, [
+        zoomButton('−', 'out', copy.zoomOut, smaller),
+        zoomButton(percent + '%', 'reset', copy.zoomReset, true),
+        zoomButton('+', 'in', copy.zoomIn, larger),
+      ]);
+    }
     setting(appearance, copy.toolbarPosition,
       ['top', 'bottom'].map((position) => {
         const option = button(position === 'top' ? copy.toolbarTop : copy.toolbarBottom, 'toolbar-' + position,
@@ -1296,6 +1433,9 @@ function renderPanel() {
     });
 
     const search = group(copy.search);
+    if (state.canClearSite) {
+      setting(search, copy.findInPage, [button(copy.search, 'find-in-page', () => window.deck.action('find', 'touch'))]);
+    }
     setting(search, copy.searchEngine, Object.entries(engines)
       .map(([id, label]) => {
         const engine = button(label, id, () => window.deck.action('engine', id));
@@ -1347,10 +1487,15 @@ function renderPanel() {
   if (previous) {
     const available = [...panel.querySelectorAll(':is(button,input):enabled[data-panel-control]')];
     let next = available.find((button) => button.dataset.panelControl === previous);
+    if (!next && (previous === 'zoom-in' || previous === 'zoom-out')) {
+      next = panel.querySelector('[data-panel-control="zoom-reset"]');
+    }
     if (!next && previousRemoveIndex >= 0 && kind === 'downloads') {
       const removals = items.querySelectorAll(removeSelector);
       next = removals[Math.min(previousRemoveIndex, removals.length - 1)];
     }
+    // Pause and Resume replace one another. Keep controller focus on this transfer.
+    if (!next && previousRow?.isConnected) next = previousRow.querySelector('button:enabled');
     const target = next || available[0];
     if (target && target !== document.activeElement) target.focus();
   }
@@ -1362,9 +1507,15 @@ function tabLabel(tab, copy) {
   return name || copy.newTab;
 }
 
-function renderTabs() {
+function renderTabs(previous) {
   if (!currentState) return;
   const { tabs, activeId } = currentState;
+  // Progress messages and panel thumbnails do not change the tab strip.
+  if (previous?.activeId === activeId && previous.tabs.length === tabs.length &&
+      tabs.every((tab, i) => {
+        const before = previous.tabs[i];
+        return tab.id === before.id && tab.title === before.title && tab.url === before.url && tab.private === before.private;
+      })) return;
   const count = document.getElementById('tabs-count');
   if (count.textContent !== String(tabs.length)) count.textContent = tabs.length;
   const copy = translations[currentLanguage];
@@ -1422,6 +1573,27 @@ function revealTab(row) {
 
 // The tab strip gets narrower when the address moves to the new tab page.
 new ResizeObserver(() => revealTab(tabList.querySelector('.tab-active'))).observe(tabList);
+
+// Mouse wheels and the right stick send vertical deltas even over a horizontal strip.
+for (const strip of [tabList, bookmarkLinks, toolbarMatches]) {
+  strip.addEventListener('wheel', (event) => {
+    if (event.deltaX || !event.deltaY || event.ctrlKey || event.shiftKey) return;
+    const area = strip === toolbarMatches ? matches : strip;
+    if (area.scrollWidth <= area.clientWidth) return;
+    event.preventDefault();
+    const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 40 :
+      event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? area.clientWidth : 1;
+    area.scrollLeft += event.deltaY * unit;
+  }, { passive: false });
+}
+
+tabList.addEventListener('auxclick', (event) => {
+  if (!event.isTrusted || event.button !== 1) return;
+  const row = event.target.closest('.tab');
+  if (!row) return;
+  event.preventDefault();
+  window.deck.action('close-tab', Number(row.dataset.id));
+});
 
 tabList.addEventListener('contextmenu', (event) => {
   const row = event.target.closest('.tab');

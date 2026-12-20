@@ -4,7 +4,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const minimumSize = 2 * 1024 * 1024;
 const partCount = 4;
-const networkTimeout = 60_000;
+const initialIdleTimeout = 10_000;
+const maximumIdleTimeout = 60_000;
 const checkpointInterval = 15_000;
 const writeSize = 512 * 1024;
 const maxWriteBuffers = 128;
@@ -152,7 +153,7 @@ function createParallelDownload(session, {
 
     function armTimeout() {
       if (timer) timer.refresh();
-      else timer = setTimeout(() => deadline.abort(), networkTimeout);
+      else timer = setTimeout(() => deadline.abort(), part.idleTimeout);
     }
 
     async function flush() {
@@ -213,6 +214,9 @@ function createParallelDownload(session, {
     } catch (error) {
       // A pause or network change can land before a full write batch arrives.
       if (bytes && !(error instanceof ChangedDownload)) await flush();
+      // Recover a silent socket promptly, then allow longer gaps for slow
+      // servers. Other ranges retain their own inactivity timers.
+      if (deadline.signal.aborted) part.idleTimeout = Math.min(part.idleTimeout * 2, maximumIdleTimeout);
       throw error;
     } finally {
       clearTimeout(timer);
@@ -223,6 +227,7 @@ function createParallelDownload(session, {
   async function writePart(part, handle, signal) {
     let failures = 0;
     let lastProgress = part.offset;
+    part.idleTimeout = initialIdleTimeout;
     while (part.offset <= part.end) {
       try {
         await readPart(part, handle, signal);
@@ -266,7 +271,8 @@ function createParallelDownload(session, {
     try {
       const info = await stagedInfo(handle);
       if (!info.isFile() || info.size > size || (checkFile && !checkFile(info)) ||
-          (identity && (info.dev !== identity.dev || info.ino !== identity.ino || info.birthtimeNs !== identity.birthtimeNs)) ||
+          (identity && (info.dev !== identity.dev || info.ino !== identity.ino || info.birthtimeNs !== identity.birthtimeNs ||
+            info.size !== identity.size || info.mtimeNs !== identity.mtimeNs)) ||
           parts.some(part => part.offset > part.start && part.offset > info.size)) {
         throw new DownloadStorageError('Staged file changed');
       }
@@ -282,9 +288,12 @@ function createParallelDownload(session, {
           controller.abort();
         }
       }));
+      // Snapshot after all writers have drained, including a pause or outage.
+      // In-place edits preserve the inode and may also preserve the file size.
+      identity = await stagedInfo(handle);
       if (failure) throw failure;
       signal.throwIfAborted();
-      if ((await stagedInfo(handle)).size !== BigInt(size)) throw new DownloadStorageError('Unexpected final file size');
+      if (identity.size !== BigInt(size)) throw new DownloadStorageError('Unexpected final file size');
     } finally {
       if (onCheckpoint || !signal.aborted) await checkpoint(handle, true);
       await handle.close().catch((error) => {

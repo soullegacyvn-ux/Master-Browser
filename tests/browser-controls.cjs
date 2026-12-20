@@ -169,6 +169,25 @@ async function run() {
   pad(0);
   await until('document.activeElement.id === "address" && !document.activeElement.value');
 
+  await chrome.insertText('unsubmitted address');
+  pad(14);
+  await until('document.activeElement.dataset.action === "home"');
+  assert.equal(await js('document.getElementById("address").value'), origin + '/normal',
+    'leaving the address editor should restore the current page URL');
+  pad(15);
+  await until('document.activeElement.id === "address"');
+  await chrome.insertText(origin + '/saved');
+  pad(15);
+  await until('document.activeElement.id === "clear-address"');
+  pad(15);
+  await until('document.activeElement.type === "submit"');
+  assert.equal(await js('document.getElementById("address").value'), origin + '/saved');
+  pad(0);
+  await at('/saved');
+  await until('!document.getElementById("save-page").hidden');
+  await action('back');
+  await at('/normal');
+
   await action('new-tab');
   await until('!snapshot.visible');
   const toggle = '[data-panel-control="show-suggested-sites"]';
@@ -196,8 +215,33 @@ async function run() {
   await press('Enter', 13);
   await until('!document.querySelector("#address-matches [role=option]")');
   assert.equal(await js('document.activeElement.value'), 'orbit news', 'a stale tab must not discard the search');
+  await press('Escape', 27);
+  const strip = 'document.getElementById("tab-items")';
+  for (let index = 0; index < 12 && !await js(strip + '.scrollLeft'); index++) {
+    const previous = await js('snapshot.activeId');
+    await action('new-tab');
+    await until('snapshot.activeId !== ' + previous);
+  }
+  await until(strip + '.scrollLeft > 0');
+  const current = await js('snapshot.activeId');
+  const target = await js('snapshot.tabs[0].id');
+  const point = await js(`(() => {
+    const rect = ${strip}.getBoundingClientRect();
+    return { x: rect.x + 25, y: rect.y + rect.height / 2 };
+  })()`);
+  await chrome.debugger.sendCommand('Input.dispatchMouseEvent', {
+    ...point, type: 'mouseWheel', deltaX: 0, deltaY: -1500,
+  });
+  await until(strip + '.scrollLeft === 0');
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await chrome.debugger.sendCommand('Input.dispatchMouseEvent', {
+      ...point, type, button: 'middle', clickCount: 1,
+    });
+  }
+  await until('!snapshot.tabs.some(tab => tab.id === ' + target + ')');
+  assert.equal(await js('snapshot.activeId'), current, 'middle-click closes only the intended background tab');
   chrome.debugger.detach();
-  console.log('PASS bookmark star, address matches, stale tabs, private drafts, panel focus, D-pad clear, touch switching, arrow selection and shortcut visibility');
+  console.log('PASS bookmarks, suggestions, private drafts, focus, D-pad Clear/Go, touch switching, tab scrolling and middle-click close');
 }
 
 run().catch(error => {

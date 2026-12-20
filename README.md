@@ -40,13 +40,17 @@ On a new tab, type a web address or search term. Google is the default. Choose a
 
 Choose **+** to open a tab without raising the Steam keyboard. **Ctrl+T** opens a tab ready for typing. Press **Ctrl+1** through **Ctrl+8** to switch to a numbered tab, or **Ctrl+9** for the last tab. Use **All tabs** or **View / Back** for the preview grid. **LB / RB** move through the current page’s history.
 
-Select **×** to close a tab. Use **All tabs → Reopen closed tab** or **Ctrl+Shift+T** to restore a regular tab. The browser remembers up to ten closed regular tabs in memory. Closing the browser or clearing site data in a regular tab clears that list.
+Select **×** or middle-click a tab to close it. Scroll the wheel over the tab strip to reach tabs beyond the screen. Use **All tabs → Reopen closed tab** or **Ctrl+Shift+T** to restore a regular tab. The browser remembers up to ten closed regular tabs in memory. Closing the browser or clearing site data in a regular tab clears that list.
+
+Use **Ctrl+F** or the page context menu to **Find in page**. Press **Enter** for the next match and **Shift+Enter** for the previous one. **Esc** closes the search. Find text is discarded when you leave the tab.
+
+Adjust **Page zoom** in Settings, or press **Ctrl++**, **Ctrl+−** or **Ctrl+0** to enlarge, shrink or reset the site. The toolbar stays the same size.
 
 Tap the star in the address bar to save or remove the page. Open **Bookmarks** or press **Y** to manage saved pages. Use **Ctrl+Shift+B** to show or hide the bookmarks bar. The latest six bookmarks take priority over the bundled shortcuts on new tabs. Turn off suggested shortcuts under **Settings → Appearance**.
 
 ## Downloads
 
-Open **Downloads** on the toolbar or press `Ctrl+J`. Paste a file URL into Downloads or use the website’s download button. The manager shows progress and offers pause, resume, cancel, retry and **Show in folder** where applicable. Select **Delete file** on a completed transfer and confirm to remove it from disk.
+Open **Downloads** on the toolbar or press `Ctrl+J`. Paste a file URL into Downloads or use the website’s download button. The manager shows progress and recent transfer speed. It offers pause, resume, cancel, retry and **Show in folder** where applicable. Select **Delete file** on a completed transfer and confirm to remove it from disk.
 
 Choose **Delete all** to review the number of files that will be permanently deleted from disk. For failed or canceled transfers and older downloads with no recorded file identity or modification time, this clears only the history entry. Downloads still running or paused when you open the confirmation stay in the list.
 

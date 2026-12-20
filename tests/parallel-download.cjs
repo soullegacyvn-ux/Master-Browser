@@ -180,3 +180,85 @@ test('handles short vectored writes and never confirms a failed disk sync', asyn
   await assert.rejects(engine()(new AbortController()), DownloadStorageError);
   assert.deepEqual(checkpoints, []);
 });
+
+test('restarts only a silent range from its buffered offset and backs off for slow links', { timeout: 6000 }, async t => {
+  const { engine, requests, file, state } = await fixture(t);
+  const chunk = 16 * 1024;
+  const timer = globalThis.setTimeout;
+  const deadlines = [];
+  // Compress only the engine's inactivity timers. Keep actual HTTP streams and disk writes.
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if ([10_000, 20_000, 40_000, 60_000].includes(ms)) {
+      deadlines.push(ms);
+      return timer(fn, 300, ...args);
+    }
+    return timer(fn, ms, ...args);
+  });
+  state.respond = (res, headers, start, end, data) => {
+    if (start >= 2 * chunk) return;
+    res.writeHead(206, headers).write(data.subarray(0, chunk));
+    return true;
+  };
+  await engine()(new AbortController());
+  assert.equal(requests.length, 6);
+  assert.deepEqual(requests.slice(4).map(([start]) => start), [chunk, 2 * chunk]);
+  assert.deepEqual([...new Set(deadlines)], [10_000, 20_000, 40_000]);
+  assert.equal(state.retries, 0);
+  assert.ok((await fs.readFile(file)).equals(bytes));
+});
+
+test('a same-size in-place edit while paused cannot be mixed with resumed ranges', async t => {
+  const { engine, requests, checkpoints, state, file } = await fixture(t);
+  const pause = new AbortController();
+  state.respond = (res, headers, start, end, data) => {
+    res.writeHead(206, headers).write(data.subarray(0, 32 * 1024));
+    return true;
+  };
+  const run = engine({ onSegmentsReady: () => setTimeout(() => pause.abort(), 80) });
+  await assert.rejects(run(pause), { name: 'AbortError' });
+  assert.ok(checkpoints.at(-1).received > 0);
+  const old = await fs.stat(file);
+  const handle = await fs.open(file, 'r+');
+  try { await handle.write(Buffer.from('edit'), 0, 4, 0); } finally { await handle.close(); }
+  await fs.utimes(file, 1234, 1234);
+  assert.equal((await fs.stat(file)).size, old.size);
+  state.respond = undefined;
+  await assert.rejects(run(new AbortController()), DownloadStorageError);
+  assert.equal(requests.length, 4);
+});
+
+test('a sparse restart beyond 8 GiB writes only the missing tails at their 64-bit positions', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'mb-large-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'parallel');
+  const size = 9 * 1024 ** 3 + 37;
+  const ends = Array.from({ length: 4 }, (_, index) => Math.floor(size * ((index + 1) / 4)));
+  const offsets = ends.map(end => end - 1024);
+  // A sparse staged file exercises large offsets without storing or transferring gigabytes.
+  await fs.writeFile(file, '');
+  await fs.truncate(file, offsets.at(-1));
+  const requests = [];
+  const session = {
+    async fetch(_url, { headers }) {
+      const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range);
+      requests.push(headers.Range);
+      const payload = Number(end) ? Buffer.alloc(1024, offsets.indexOf(Number(start)) + 1) : Buffer.of(0);
+      return new Response(payload, { status: 206,
+        headers: { ETag: validator.value, 'Content-Range': 'bytes ' + start + '-' + end + '/' + size } });
+    },
+  };
+  let total;
+  await createParallelDownload(session, {
+    file, size, offsets, validator, onMode() {}, onProgress(received) { total = received; },
+  })(new AbortController());
+  assert.equal(total, size);
+  assert.deepEqual(requests.sort(), ['bytes=0-0', ...offsets.map((start, i) => 'bytes=' + start + '-' + (ends[i] - 1))].sort());
+  const handle = await fs.open(file, 'r');
+  try {
+    for (const [index, start] of offsets.entries()) {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(1024), 0, 1024, start);
+      assert.equal(bytesRead, 1024);
+      assert.ok(buffer.equals(Buffer.alloc(1024, index + 1)));
+    }
+  } finally { await handle.close(); }
+});

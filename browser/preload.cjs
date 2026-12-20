@@ -805,6 +805,8 @@ if (contextMenu && process.isMainFrame) {
     chromeLayout: (height) => ipcRenderer.send('chrome-layout', height),
     showSteamKeyboard: () => showKeyboard(),
     onPad: (callback) => { padCallbacks.add(callback); },
+    onPageFind: (callback) => ipcRenderer.on('page-find', (_event, state) => callback(state)),
+    onDownloadProgress: (callback) => ipcRenderer.on('download-progress', (_event, rows) => callback(rows)),
     onState: (callback) => ipcRenderer.on('browser-state', (_event, state) => callback(state)),
     onAddress: (callback) => ipcRenderer.on('focus-address', (_event, fromController) => {
       callback();
@@ -951,7 +953,8 @@ if (process.isMainFrame) {
       const scroll = stick(axes[3] || 0);
       // B dismisses browser panels even after the pointer was moved with the stick.
       if (chrome && pointerMode && presses.some(edges => edges[1]) &&
-          (document.getElementById('browser-panel')?.hidden === false || document.activeElement?.id === 'address')) {
+          (document.getElementById('browser-panel')?.hidden === false || document.activeElement?.id === 'address' ||
+            document.getElementById('page-find')?.hidden === false)) {
         resetPointer();
         for (const callback of padCallbacks) callback({ cancel: true });
         return;

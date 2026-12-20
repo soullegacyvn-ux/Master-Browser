@@ -22,7 +22,8 @@ const server = http.createServer((request, res) => {
   const start = range ? Number(range[1]) : 0;
   const end = range?.[2] ? Number(range[2]) : body.length - 1;
   test.log.push({ start, end, range: !!range, time: Date.now() });
-  if (range) assert.equal(request.headers['if-range'], '"original"');
+  if (range) assert.equal(request.headers['if-range'],
+    test.validator === 'last-modified' ? 'Sun, 21 Mar 2021 13:40:00 GMT' : '"original"');
   if (test.deny) return res.destroy();
   if (test.unavailable) {
     res.writeHead(test.unavailable, test.after ? { 'Retry-After': test.after } : {});
@@ -36,8 +37,8 @@ const server = http.createServer((request, res) => {
     'Accept-Ranges': test.ignore ? 'none' : 'bytes',
   };
   if (partial) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + body.length;
-  if (!test.unverified) headers.ETag = test.changed ? '"new"' : '"original"';
-  if (test.native) headers['Last-Modified'] = 'Sun, 21 Mar 2021 13:40:00 GMT';
+  if (!test.unverified && test.validator !== 'last-modified') headers.ETag = test.changed ? '"new"' : '"original"';
+  if (test.native && test.validator !== 'etag') headers['Last-Modified'] = 'Sun, 21 Mar 2021 13:40:00 GMT';
   res.writeHead(partial ? 206 : 200, headers);
   const send = partial ? body.subarray(start, end + 1) : body;
   if (!test.hold || end === 0) return res.end(send);
@@ -67,8 +68,9 @@ async function run(name, options, verify) {
       update() {}, progressVisible: () => false,
     });
   }
-  test.reopen = async () => {
+  test.reopen = async whileClosed => {
     test.manager.close();
+    whileClosed?.();
     await sleep(120);
     open();
     test.entry = test.manager.list()[0];
@@ -173,6 +175,22 @@ app.whenReady().then(async () => {
       assert.ok(!fs.existsSync(t.entry.file));
     });
   }
+  await run('parallel-edited-while-closed', { parallel: true }, async t => {
+    t.manager.command('pause', t.entry.id);
+    // Let in-flight writes and the pause checkpoint finish before a clean exit.
+    await t.wait(e => e.checkpointBytes >= 2 * MiB);
+    await sleep(150);
+    const count = t.log.length;
+    await t.reopen(() => {
+      const stage = path.join(path.dirname(t.entry.file), '.deck-browser-' + t.entry.id, 'parallel');
+      const fd = fs.openSync(stage, 'r+');
+      try { fs.writeSync(fd, Buffer.of(222), 0, 1, 0); } finally { fs.closeSync(fd); }
+      fs.utimesSync(stage, 1000, 1000);
+    });
+    assert.equal(t.entry.state, 'folder-error');
+    assert.ok(!fs.existsSync(t.entry.file));
+    assert.equal(t.log.length, count);
+  });
   await run('ignore-range', { ignore: true }, async t => {
     t.hold = false;
     t.hanging[0].destroy();
@@ -193,17 +211,19 @@ app.whenReady().then(async () => {
     assert.equal(t.log.length, 2);
     assert.equal(t.log[1].start, 128 * 1024);
   });
-  await run('website-download', { native: true }, async t => {
-    t.deny = true;
-    t.manager.network(false);
-    t.hanging[0].destroy();
-    await t.wait(e => e.state === 'offline');
-    t.deny = false;
-    t.hold = false;
-    t.manager.network(true);
-    await t.complete();
-    assert.equal(t.log.at(-1).start, 128 * 1024);
-  });
+  for (const validator of ['both', 'etag', 'last-modified']) {
+    await run('website-' + validator, { native: true, validator }, async t => {
+      t.deny = true;
+      t.manager.network(false);
+      t.hanging[0].destroy();
+      await t.wait(e => e.state === 'offline');
+      t.deny = false;
+      t.hold = false;
+      t.manager.network(true);
+      await t.complete();
+      assert.equal(t.log.at(-1).start, 128 * 1024);
+    });
+  }
   await run('long-outage', {}, async t => {
     t.unavailable = 503;
     t.hanging[0].destroy();

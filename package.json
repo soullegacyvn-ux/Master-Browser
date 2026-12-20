@@ -1,6 +1,6 @@
 {
   "name": "deck-browser-decky",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "description": "Decky Loader integration for Master Browser",
   "type": "module",
   "license": "MIT",

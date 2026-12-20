@@ -20,6 +20,7 @@ const { createHevcPlayback, registerHevcScheme } = require('./hevc-playback.cjs'
 const gaming = process.argv.includes('--gaming');
 const steamShortcut = gaming && process.argv.includes('--steam-shortcut');
 const defaultChromeHeight = 106;
+const pageZoomSteps = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 const keyboardHeight = 288;
 const driveConnectionTimeout = 30_000;
 const keyboardReleaseAPI = 'https://api.github.com/repos/soullegacyvn-ux/Master-Keyboard/releases/latest';
@@ -208,9 +209,14 @@ function createWindow() {
   const youtube = createYouTubeDownloader({
     directory: path.join(app.getPath('userData'), 'tools'), fetch, electron: process.execPath,
   });
+  function sendDownloadProgress(rows) {
+    if (!closing && active && panel === 'downloads' && !chrome.isDestroyed() && !chrome.isCrashed()) {
+      chrome.send('download-progress', rows);
+    }
+  }
   const downloads = createDownloads(browsing, {
     directory: app.getPath('userData'), defaultFolder: downloadFolder, update, youtube, onStart: onDownloadStart,
-    fullSpeed: hasPremium, online: net.isOnline(),
+    fullSpeed: hasPremium, online: net.isOnline(), onProgress: sendDownloadProgress,
     progressVisible: () => panel === 'downloads' && !active?.privacy,
   });
   const downloadsFor = (tab = active) => tab?.privacy?.downloads || downloads;
@@ -246,7 +252,7 @@ function createWindow() {
       browser,
       downloads: createDownloads(browser, {
         defaultFolder: downloads.folder(), update, youtube, onStart: onDownloadStart,
-        fullSpeed: hasPremium, online: net.isOnline(),
+        fullSpeed: hasPremium, online: net.isOnline(), onProgress: sendDownloadProgress,
         progressVisible: () => panel === 'downloads' && active?.privacy?.browser === browser,
       }),
     };
@@ -398,6 +404,16 @@ function createWindow() {
     saveTabsTimer = setTimeout(saveTabs, 220);
   }
 
+  function pageZoom(page) {
+    if (!active.showPage || active.crashed || active.driveOpener || active.failure || !webURL(page.getURL())) return null;
+    const percent = Math.round(page.getZoomFactor() * 100);
+    return {
+      percent,
+      smaller: pageZoomSteps.findLast(step => step < percent),
+      larger: pageZoomSteps.find(step => step > percent),
+    };
+  }
+
   function update() {
     if (closing || !active || chrome.isDestroyed() || chrome.isCrashed()) return;
     const page = active.view.webContents;
@@ -438,6 +454,7 @@ function createWindow() {
       })),
       private: !!active.privacy,
       canClearSite: !!webURL(page.getURL()),
+      pageZoom: panel === 'settings' ? pageZoom(page) : undefined,
       clearingSite,
       keyboardDownloadPending: keyboardDownloadPending || keyboardTransfers.some((entry) => !entry.terminal),
       showKeyboardDownload: !active.privacy && (installKeyboardInDecky || !savedKeyboard) && canOfferKeyboard(hasKeyboard),
@@ -505,9 +522,48 @@ function createWindow() {
     resize();
   }
 
+  // Search only the displayed tab. No search terms enter saved state or history.
+  let finding;
+  function stopFinding() {
+    if (!finding) return;
+    const page = finding.tab.view.webContents;
+    finding = undefined;
+    if (page && !page.isDestroyed() && !page.isCrashed()) page.stopFindInPage('clearSelection');
+    if (!closing && chromeReady && !chrome.isDestroyed()) chrome.send('page-find', { close: true });
+  }
+
+  function openFind(keyboard) {
+    const page = active.view.webContents;
+    if (active.crashed || !webURL(page.getURL()) || (panel && panel !== 'settings')) return;
+    leavePageFullscreen();
+    if (panel === 'settings') {
+      panel = null;
+      active.showPage = true;
+      showActive(false);
+    }
+    if (!active.view.getVisible()) return;
+    resetText();
+    finding ??= { tab: active };
+    focusInput('chrome');
+    chrome.send('page-find', { open: true, keyboard: keyboard && gaming, tab: active.id });
+  }
+
+  function findText(value) {
+    if (!finding || finding.tab !== active || !active.view.getVisible() || value?.tab !== active.id ||
+        typeof value.text !== 'string' || value.text.length > 512) return;
+    const page = active.view.webContents;
+    if (!value.text) {
+      finding.request = undefined;
+      page.stopFindInPage('clearSelection');
+      return;
+    }
+    finding.request = page.findInPage(value.text, { forward: !value.reverse, findNext: !value.advance });
+  }
+
   function showActive(focus = true) {
     dismissPageMenu(false);
     const visible = active.showPage && !panel && !active.crashed;
+    if (finding && (!visible || finding.tab !== active)) stopFinding();
     if (panel) panelReturnTo ??= inputSurface;
     else panelReturnTo = undefined;
     if (!visible || fullscreenTab !== active) leavePageFullscreen();
@@ -574,7 +630,7 @@ function createWindow() {
       link ? ['open-link', 'copy-link'] : [],
       [params.isEditable && canCut && 'cut', canCopy && 'copy', params.isEditable && canPaste && 'paste',
         canSelectAll && 'select-all'].filter(Boolean),
-      [history.canGoBack() && 'back', history.canGoForward() && 'forward', 'reload'].filter(Boolean),
+      [history.canGoBack() && 'back', history.canGoForward() && 'forward', 'reload', 'find'].filter(Boolean),
     ].filter((section) => section.length);
     void showFloatingMenu({ tab, surface: 'page', link, url: page.getURL(), sections },
       tab.view.getBounds(), params.x, params.y);
@@ -668,6 +724,7 @@ function createWindow() {
     switch (command) {
       case 'open-link': createTab(link); break;
       case 'copy-link': clipboard.writeText(link); break;
+      case 'find': openFind(true); break;
       case 'cut': page.cut(); break;
       case 'copy': page.copy(); break;
       case 'paste': page.paste(); break;
@@ -1073,7 +1130,16 @@ function createWindow() {
         } else if (typeof value === 'string' && value.trim()) chrome.send('address-error');
         break;
       }
+      case 'find': openFind(value === 'touch'); break;
+      case 'find-text': findText(value); break;
+      case 'find-close':
+        if (finding) {
+          stopFinding();
+          if (value !== 'address') focusInput('page');
+        }
+        break;
       case 'address':
+        stopFinding();
         leavePageFullscreen();
         if (panel) {
           panel = null;
@@ -1326,6 +1392,17 @@ function createWindow() {
         active.showPage = false;
         showActive();
         break;
+      case 'page-zoom': {
+        const zoom = pageZoom(page);
+        if (!zoom) break;
+        const percent = value === 'reset' ? 100 : value === 'out' ? zoom.smaller : value === 'in' ? zoom.larger : undefined;
+        if (percent && percent !== zoom.percent) {
+          // Chromium scopes zoom to the site's browsing session. Keep the toolbar at its native size.
+          page.setZoomFactor(percent / 100);
+          if (panel === 'settings') update();
+        }
+        break;
+      }
       case 'fullscreen':
         if (fullscreenTab) leavePageFullscreen();
         else window.setFullScreen(!window.isFullScreen());
@@ -1342,6 +1419,20 @@ function createWindow() {
       return;
     }
     let command, value;
+    const modifier = (input.control || input.meta) && !input.alt;
+    if ((modifier && key === 'f' && !input.shift) || key === 'f3' || (modifier && key === 'g')) {
+      if (active.view.getVisible() || panel === 'settings') {
+        event.preventDefault();
+        if (key === 'f' || !finding) openFind(false);
+        else chrome.send('page-find', { advance: true, reverse: input.shift });
+      }
+      return;
+    }
+    if (key === 'escape' && finding) {
+      event.preventDefault();
+      action('find-close');
+      return;
+    }
     if (key === 'f6' || (input.control && key === 'l')) command = 'address';
     // Downloads handles Escape locally so it can dismiss its confirmation first.
     if (key === 'escape' && panel && panel !== 'downloads') command = 'page';
@@ -1351,6 +1442,9 @@ function createWindow() {
       if (key === 't') {
         command = input.shift ? 'reopen-tab' : 'new-tab';
         value = 'address';
+      } else if (key === '+' || key === '=' || key === '-' || (!input.shift && key === '0')) {
+        command = 'page-zoom';
+        value = key === '0' ? 'reset' : key === '-' ? 'out' : 'in';
       } else if (!input.shift && /^[1-9]$/.test(key)) {
         command = 'switch-tab';
         value = tabs[key === '9' ? tabs.length - 1 : Number(key) - 1]?.id;
@@ -1591,6 +1685,10 @@ function createWindow() {
     page.on('before-mouse-event', (_event, mouse) => {
       if (mouse.type === 'mouseDown' && pageMenu?.tab === tab) dismissPageMenu(false);
     });
+    page.on('found-in-page', (_event, result) => {
+      if (finding?.tab !== tab || tab !== active || finding.request !== result.requestId || !result.finalUpdate) return;
+      chrome.send('page-find', { tab: tab.id, matches: result.matches, position: result.activeMatchOrdinal });
+    });
     page.on('context-menu', (_event, params) => { void showPageMenu(tab, params); });
     page.on('did-start-navigation', () => {
       if (pageMenu?.tab === tab) dismissPageMenu();
@@ -1644,6 +1742,7 @@ function createWindow() {
     });
     page.on('enter-html-full-screen', () => {
       if (tab !== active || !view.getVisible()) return;
+      stopFinding();
       fullscreenTab = tab;
       if (!keyboardVisible) focusInput('page');
       resize();
@@ -1729,6 +1828,7 @@ function createWindow() {
     });
     page.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
       if (isMainFrame && !isSameDocument) {
+        if (finding?.tab === tab) stopFinding();
         tab.lastActivation = 0;
         tab.blockedRequests = 0;
       }
@@ -2017,6 +2117,7 @@ function createWindow() {
   chrome.on('render-process-gone', async () => {
     if (closing || browserWindow.isDestroyed()) return;
     chromeReady = false;
+    stopFinding();
     if (Date.now() - chromeRecovery < 10_000) {
       const { response } = await dialog.showMessageBox(browserWindow, {
         type: 'error', message: 'Master Browser controls stopped responding.',

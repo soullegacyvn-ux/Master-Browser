@@ -282,7 +282,15 @@ body[data-navigation=hidden] .tab:not(.tab-active):hover { background: color-mix
 #toolbar-address .address-bar :is(input, button) { height: 42px; }
 #toolbar-address .address-bar { padding-inline-end: 3px; }
 #save-page[aria-pressed=true] .icon { color: var(--focus); fill: currentColor; }
-#toolbar-address .address-bar:not(:has(#address:focus, [type=submit]:focus)) [type=submit] { display: none; }
+#toolbar-address .address-bar:not(.editing) [type=submit] { display: none; }
+#page-find {
+  align-self: flex-end;
+  width: min(570px, calc(100% - 24px));
+  padding-inline-end: 4px;
+  margin: 4px 12px 8px;
+}
+#find-count { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#page-find:not([hidden]) ~ #bookmarks-bar:not(:has(.download-speed-cta:not([hidden]))) { display: none; }
 #status {
   margin: 5px 12px 0;
   color: var(--muted);
@@ -649,6 +657,8 @@ kbd {
 .settings-row > span { min-width: 0; flex: 1 1 210px; overflow-wrap: anywhere; }
 .settings-options { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .settings-options button { min-width: 70px; }
+.settings-options :is([data-panel-control=zoom-in], [data-panel-control=zoom-out]) { min-width: 52px; font-size: 22px; }
+.settings-options [data-panel-control=zoom-reset] { width: 88px; font-variant-numeric: tabular-nums; }
 .folder-path-form { flex: 1 1 75%; }
 .folder-entry .icon { width: 18px; height: 18px; vertical-align: -.2em; margin-inline-end: 10px; color: var(--muted); }
 

@@ -91,6 +91,14 @@
         </button>
       </div>
     </nav>
+    <form id="page-find" class="address-bar" role="search" data-label="findInPage" hidden>
+      <svg class="icon address-icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="text" id="find-input" data-label="findInPage" maxlength="512" autocomplete="off" spellcheck="false" enterkeyhint="next">
+      <output id="find-count" for="find-input" aria-live="polite"></output>
+      <button class="icon-button" id="find-previous" type="button" data-label="previousMatch"><svg class="icon" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+      <button class="icon-button" id="find-next" type="submit" data-label="nextMatch"><svg class="icon" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <button class="icon-button" type="button" data-action="find-close" data-label="closeFind"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </form>
     <div id="toolbar-matches"></div>
     <div id="bookmarks-bar" role="group" data-label="bookmarkBar" aria-label="Bookmarks bar" hidden>
       <div id="bookmark-links"></div>

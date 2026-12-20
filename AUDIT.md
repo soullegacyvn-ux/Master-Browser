@@ -1,8 +1,16 @@
 # Release audit
 
-Master Browser 0.2.48 with Decky plugin 0.1.31.
+Master Browser 0.2.49 with Decky plugin 0.1.32.
 
 ## Checks for this release
+
+- The browser tests exercise address editing, focus after leaving an edit, controller navigation, closing a background tab with the middle mouse button, scrolling the tab strip, finding text in both directions, and clearing search text on navigation and tab changes. Site zoom tests check the page viewport, toolbar size and isolation between ordinary and private tabs.
+- With one active transfer and 99 completed entries, five progress updates sent 415 bytes of serialized arguments. No completed row changed. The same fixture on 0.2.48 sent 112,520 bytes and recorded 4,455 DOM mutations in the completed rows.
+- In a local 32 MiB transfer with one stalled range, the file completed in 10.6 seconds versus 60.6 seconds on 0.2.48. A separate 512 MiB test interrupted the connection, went offline, paused, reopened and resumed. Its SHA-256 matched the source. These are local recovery tests and do not predict internet throughput.
+- Chromium download recovery tests include servers with only an ETag or only a Last-Modified date. The manager checks file size and modification time during a pause and across a clean exit when no writes are pending. Tests cover same-size edits to partial files for both single and parallel transfers. They cannot detect every possible modification, particularly following a crash.
+- Browser testing used isolated Electron on Bazzite with simulated input and network events. Physical network roaming, hardware suspend and SteamOS remain unverified.
+
+## Checks for 0.2.48
 
 - Address editing, tab controls and browser panels are exercised with simulated keyboard, controller and touch input. Reopening a closed tab excludes private tabs.
 - The Downloads confirmation separates files to be deleted from history entries. Tests cover cancellation, replacement files, same-size edits, symbolic links, missing modification times, active transfers and changes while the confirmation is open.
